@@ -193,7 +193,7 @@ test("GET /api/free-catalog and POST /api/free-catalog/refresh", async () => {
   assert.equal(JSON.stringify(cat).includes("test-groq-key"), false);
   assert.equal(JSON.stringify(cat).includes("test-pollinations-key"), false);
 
-  const live = JSON.parse(readFileSync("/tmp/freepool.json", "utf8"));
+  const live = JSON.parse(readFileSync(new URL("../test/fixtures/freepool.json", import.meta.url), "utf8"));
   const expected = parseFreepool(live);
   calls = [];
   handler = (url) => url === "https://usefree.space/freepool.json" ? jsonResponse(200, live) : jsonResponse(500, {});

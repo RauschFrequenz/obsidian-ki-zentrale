@@ -14,8 +14,9 @@ const ok = (text: string) => ({ status: 200, text: JSON.stringify({ choices: [{ 
 
 async function main() {
   const fs = await import("node:fs");
-  const live = JSON.parse(fs.readFileSync("/tmp/freepool.json", "utf8"));
-  const routerCatalog = JSON.parse(fs.readFileSync("/workspace/obsidian-ki-zentrale/router/usefree-catalog.json", "utf8"));
+  const path = await import("node:path");
+  const live = JSON.parse(fs.readFileSync(path.join(process.cwd(), "test", "fixtures", "freepool.json"), "utf8"));
+  const routerCatalog = JSON.parse(fs.readFileSync(path.join(process.cwd(), "router", "usefree-catalog.json"), "utf8"));
 
   // 1. Katalog
   const k = EMBEDDED_CATALOG.counts;
