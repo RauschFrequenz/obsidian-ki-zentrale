@@ -1,6 +1,6 @@
 {
   "name": "obsidian-ki-zentrale",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Obsidian KI-Zentrale: 45 freie KI-APIs, lokale S25-NPU (MobiInfer), #privat-Offline-Schutz und Graph-Aktionen",
   "main": "main.js",
   "license": "MIT",
@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc --noEmit && node esbuild.config.mjs production",
-    "test": "npm run build && esbuild test/direct.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-direct.test.cjs && node /tmp/ki-direct.test.cjs && esbuild test/local-npu.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-npu.test.cjs && node /tmp/ki-npu.test.cjs && esbuild test/npu-actions.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-actions.test.cjs && node /tmp/ki-actions.test.cjs && esbuild test/vault-tools.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-vt.test.cjs && node /tmp/ki-vt.test.cjs && esbuild test/local-skills.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-skills.test.cjs && node /tmp/ki-skills.test.cjs && npm --prefix router test"
+    "test": "npm run build && esbuild test/direct.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-direct.test.cjs && node /tmp/ki-direct.test.cjs && esbuild test/local-npu.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-npu.test.cjs && node /tmp/ki-npu.test.cjs && esbuild test/npu-actions.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-actions.test.cjs && node /tmp/ki-actions.test.cjs && esbuild test/vault-tools.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-vt.test.cjs && node /tmp/ki-vt.test.cjs && esbuild test/local-skills.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-skills.test.cjs && node /tmp/ki-skills.test.cjs && esbuild test/resojot-skill.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-resojot.test.cjs && node /tmp/ki-resojot.test.cjs && npm --prefix router test"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

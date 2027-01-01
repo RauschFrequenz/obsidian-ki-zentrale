@@ -27,6 +27,12 @@ import {
   LOCAL_NPU_SKILLS, LocalSkillId, buildLocalSkillPrompt, getLocalSkill, selectLocalSkillRoute
 } from "./local-skills";
 import {
+  RESOJOT_SKILL_ACTIONS, ResojotActionId, buildResojotPolishPrompt, classifyTranscriptNote,
+  describeResojotStatus, findTranscriptNotes, formatResojotStatusReport, getResojotAction,
+  resojotActionsVisible, selectResojotPolishRoute, suggestTerminology,
+  RESOJOT_MANIFEST_PATH, RESOJOT_COMMUNITY_PLUGINS_PATH,
+} from "./resojot-skill";
+import {
   ToolChatMessage, ToolChatRequest, VaultToolHost, WriteProposal, WRITE_ACTION_BADGE,
   isRouteAllowedForVaultTools, normalizeNotePath, parseChatCompletion, planApprovedWrite, progressText,
   runVaultToolLoop,
@@ -65,6 +71,10 @@ interface KISettings {
   privateOfflineMode: boolean;
   /** 🧰 Vault-Tools (Lesen & Schreiben): KI darf Notizen suchen/lesen und Änderungen zur Bestätigung vorschlagen. */
   vaultToolsEnabled: boolean;
+  /** v1.7.0: Resojot-Skill-Schnellaktionen im rechten Reiter und in der Befehlspalette. */
+  resojotIntegrationEnabled: boolean;
+  /** v1.7.0: Resojot-Transkripte bevorzugt lokal aufbereiten (#privat-sicher). */
+  resojotPreferLocalNpu: boolean;
 }
 
 const DEFAULTS: KISettings = {
@@ -85,6 +95,8 @@ const DEFAULTS: KISettings = {
   routePrivateToLocalNpu: true,
   privateOfflineMode: false,
   vaultToolsEnabled: true,
+  resojotIntegrationEnabled: true,
+  resojotPreferLocalNpu: true,
 };
 
 function isExecutionMode(v: unknown): v is ExecutionMode {
@@ -190,6 +202,8 @@ export default class KIZentralePlugin extends Plugin {
       routePrivateToLocalNpu: typeof saved.routePrivateToLocalNpu === "boolean" ? saved.routePrivateToLocalNpu : DEFAULTS.routePrivateToLocalNpu,
       privateOfflineMode: typeof saved.privateOfflineMode === "boolean" ? saved.privateOfflineMode : DEFAULTS.privateOfflineMode,
       vaultToolsEnabled: typeof saved.vaultToolsEnabled === "boolean" ? saved.vaultToolsEnabled : DEFAULTS.vaultToolsEnabled,
+      resojotIntegrationEnabled: typeof saved.resojotIntegrationEnabled === "boolean" ? saved.resojotIntegrationEnabled : DEFAULTS.resojotIntegrationEnabled,
+      resojotPreferLocalNpu: typeof saved.resojotPreferLocalNpu === "boolean" ? saved.resojotPreferLocalNpu : DEFAULTS.resojotPreferLocalNpu,
     });
     setActiveCatalog(this.settings.catalogCache);
     if (!isAgent(this.settings.defaultAgent)) this.settings.defaultAgent = DEFAULTS.defaultAgent;
@@ -252,6 +266,14 @@ export default class KIZentralePlugin extends Plugin {
         id: skill.commandId,
         name: skill.commandName,
         callback: () => { void this.runLocalSkillFromCommand(skill.id); },
+      });
+    }
+
+    for (const action of RESOJOT_SKILL_ACTIONS) {
+      this.addCommand({
+        id: action.commandId,
+        name: action.commandName,
+        callback: () => { void this.runResojotActionFromCommand(action.id); },
       });
     }
 
@@ -1130,6 +1152,94 @@ export default class KIZentralePlugin extends Plugin {
     return this.app.vault.getMarkdownFiles().map(f => ({ path: f.path, basename: f.basename, mtime: f.stat?.mtime ?? 0 }));
   }
 
+
+  private async readAdapterText(path: string): Promise<string | null> {
+    try {
+      if (!(await this.app.vault.adapter.exists(path))) return null;
+      return await this.app.vault.adapter.read(path);
+    } catch {
+      return null;
+    }
+  }
+
+  async runResojotActionFromCommand(actionId: ResojotActionId): Promise<void> {
+    await this.activateSidebarView(true);
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0];
+    if (leaf?.view instanceof KIZentraleSidebarView) {
+      await leaf.view.runResojotAction(actionId);
+    }
+  }
+
+  async runResojotAction(actionId: ResojotActionId): Promise<{
+    result: string;
+    provider: string;
+    model: string;
+    via: "router" | "direct" | "local-npu" | "vault";
+    isPrivate: boolean;
+    durationMs: number;
+    sourcePath: string;
+    proposals?: WriteProposal[];
+    toolStatus?: string;
+  }> {
+    if (!resojotActionsVisible(this.settings.resojotIntegrationEnabled)) {
+      throw new Error("Resojot-Skill-Aktionen sind in den KI-Zentrale-Einstellungen ausgeschaltet.");
+    }
+    const action = getResojotAction(actionId);
+    const started = Date.now();
+    if (action.id === "status-terms") {
+      const manifestRaw = await this.readAdapterText(RESOJOT_MANIFEST_PATH);
+      const communityRaw = await this.readAdapterText(RESOJOT_COMMUNITY_PLUGINS_PATH);
+      const status = describeResojotStatus({ manifestRaw, communityRaw, isMobile: Platform.isMobile });
+      const files = this.app.vault.getMarkdownFiles();
+      const notes: { path: string; content: string }[] = [];
+      for (const file of files) {
+        if (notes.length > 400) break;
+        const content = await this.app.vault.cachedRead(file);
+        notes.push({ path: file.path, content });
+      }
+      const transcripts = findTranscriptNotes(notes);
+      const active = await this.getSidebarNote();
+      const terms = active ? suggestTerminology(active.content) : [];
+      return {
+        result: formatResojotStatusReport({
+          status,
+          transcripts,
+          terms,
+          activeNotePath: active?.file.path,
+        }),
+        provider: "vault",
+        model: "",
+        via: "vault",
+        isPrivate: true,
+        durationMs: Date.now() - started,
+        sourcePath: active?.file.path ?? "",
+      };
+    }
+
+    const note = await this.getSidebarNote();
+    if (!note) throw new Error("Bitte zuerst eine Transkript-Notiz öffnen, bevor „" + action.label + "“ gestartet wird.");
+    if (!note.content.trim()) throw new Error("Die Notiz " + note.file.path + " ist leer.");
+    const notePrivate = isPrivateNote(note.file.path, note.content) || this.settings.privateOfflineMode;
+    const route = selectResojotPolishRoute({
+      preferLocal: this.settings.resojotPreferLocalNpu,
+      notePrivate,
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (route === "blocked") {
+      throw new PrivateOfflineBlockedError("Resojot-Aufbereitung bleibt lokal und braucht die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
+    }
+    const prompt = buildResojotPolishPrompt({
+      notePath: note.file.path,
+      content: note.content,
+      looksLikeTranscript: !!classifyTranscriptNote(note.file.path, note.content),
+    });
+    const forceLocal = route === "local";
+    const res = await this.runSidebarChat(prompt, false, forceLocal, { path: note.file.path, content: note.content });
+    return { ...res, result: stripOuterCodeFence(res.result) };
+  }
+
   async runLocalSkillFromCommand(skillId: LocalSkillId): Promise<void> {
     await this.activateSidebarView(true);
     const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0];
@@ -1615,6 +1725,21 @@ class KIZentraleSidebarView extends ItemView {
       b.addEventListener("click", () => { void this.runLocalSkill(sk.id); });
       skillBtns.push(b);
     }
+
+    // v1.7.0: Resojot-Skill (Vault-Aktionen, auch mobil ohne Obsidian-CLI)
+    if (resojotActionsVisible(this.plugin.settings.resojotIntegrationEnabled)) {
+      smart.createDiv({ cls: "ki-zentrale-skills-title", text: "🎙️ Resojot-Skill" });
+      const resojotRow = smart.createDiv({ cls: "ki-zentrale-skills-actions" });
+      for (const action of RESOJOT_SKILL_ACTIONS) {
+        const b = resojotRow.createEl("button", {
+          text: action.label,
+          attr: { type: "button", title: action.description },
+        });
+        b.addEventListener("click", () => { void this.runResojotAction(action.id); });
+        skillBtns.push(b);
+      }
+    }
+
     this.actionBtnEls = [graphBtn, nextBtn, ...skillBtns];
 
     this.toolStatusEl = root.createDiv({ cls: "ki-zentrale-tool-status" });
@@ -1744,6 +1869,54 @@ class KIZentraleSidebarView extends ItemView {
         new Notice("Kopieren fehlgeschlagen.");
       }
     });
+  }
+
+
+  async runResojotAction(actionId: ResojotActionId): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    const action = getResojotAction(actionId);
+    this.busy = true;
+    this.setActionsDisabled(true);
+    this.resultHostEl.empty();
+    this.setStatus(action.label + " läuft …", "idle");
+    try {
+      const res = await this.plugin.runResojotAction(actionId);
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      const via = res.via === "local-npu" ? "⚡ S25 NPU" : res.via === "vault" ? "📚 Vault" : res.provider;
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: action.label + " · " + via + (res.model ? " · " + res.model : "") + " · " + sec + " s" + (res.isPrivate ? " · 🔒 lokal" : ""),
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(action.label, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+      this.setStatus("✓ " + action.label + " fertig (" + sec + " s)", "ok");
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.busy = false;
+      this.setActionsDisabled(false);
+    }
   }
 
   async runLocalSkill(skillId: LocalSkillId): Promise<void> {
@@ -2077,6 +2250,29 @@ class KISettingTab extends PluginSettingTab {
         this.plugin.settings.vaultToolsEnabled = v;
         await this.plugin.saveSettings();
         this.plugin.refreshSidebarViews();
+      }));
+
+
+    new Setting(containerEl)
+      .setName("🎙️ Resojot-Skill")
+      .setHeading()
+      .setDesc("Bindet die sicheren Vault-Aktionen des offiziellen Resojot-Skills (0.9.38) ein. Auf dem S25 ohne Obsidian-CLI bleiben Aufbereiten und Status nutzbar. Kein Mikrofonstart und kein Löschen.");
+
+    new Setting(containerEl)
+      .setName("Resojot-Schnellaktionen anzeigen")
+      .setDesc("Zeigt „🎙️ Resojot-Transkript aufbereiten“ und „📚 Resojot-Begriffe & Status prüfen“ im rechten Reiter und in der Befehlspalette.")
+      .addToggle(t => t.setValue(this.plugin.settings.resojotIntegrationEnabled).onChange(async v => {
+        this.plugin.settings.resojotIntegrationEnabled = v;
+        await this.plugin.saveSettings();
+        this.plugin.refreshSidebarViews();
+      }));
+
+    new Setting(containerEl)
+      .setName("Resojot-Transkripte lokal aufbereiten")
+      .setDesc("Wenn aktiv, läuft die Aufbereitung nur über die lokale S25-NPU oder am PC über den lokalen Router. Ausgeschaltet darf der gewählte Anbieter genutzt werden, außer die Notiz ist #privat.")
+      .addToggle(t => t.setValue(this.plugin.settings.resojotPreferLocalNpu).onChange(async v => {
+        this.plugin.settings.resojotPreferLocalNpu = v;
+        await this.plugin.saveSettings();
       }));
 
     new Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
