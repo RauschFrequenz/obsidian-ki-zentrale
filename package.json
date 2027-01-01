@@ -1,0 +1,23 @@
+{
+  "name": "obsidian-ki-zentrale",
+  "version": "1.4.0",
+  "description": "Obsidian KI-Zentrale: 45 freie KI-APIs, lokale S25-NPU (MobiInfer), #privat-Offline-Schutz und Graph-Aktionen",
+  "main": "main.js",
+  "license": "MIT",
+  "author": "RauschFrequenz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RauschFrequenz/obsidian-ki-zentrale.git"
+  },
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "test": "npm run build && esbuild test/direct.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-direct.test.cjs && node /tmp/ki-direct.test.cjs && esbuild test/local-npu.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-npu.test.cjs && node /tmp/ki-npu.test.cjs && esbuild test/npu-actions.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-mock.ts --outfile=/tmp/ki-actions.test.cjs && node /tmp/ki-actions.test.cjs && npm --prefix router test"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "obsidian": "1.16.0",
+    "typescript": "7.1.2"
+  }
+}

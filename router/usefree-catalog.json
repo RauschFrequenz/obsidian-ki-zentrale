@@ -1,0 +1,1914 @@
+{
+ "source": "https://usefree.space/freepool.json",
+ "page": "https://usefree.space/?tab=ai-models",
+ "freepoolGenerated": "2026-10-22T12:00:00Z",
+ "counts": {
+  "freepoolProviders": 47,
+  "freepoolModels": 281,
+  "openAiCompatibleProviders": 45,
+  "openAiCompatibleChatModels": 256,
+  "excludedNonChatModelsAtOpenAiProviders": 9,
+  "nonOpenAiProviders": 2,
+  "nonOpenAiModels": 16
+ },
+ "notes": "Reihenfolge = Fallback-Reihenfolge für free-auto (Groq zuerst). baseUrl + /chat/completions. Nur öffentliche URLs und Modellnamen, niemals API-Schlüssel. #privat geht niemals an diese Anbieter.",
+ "providers": [
+  {
+   "id": "groq",
+   "name": "Groq",
+   "baseUrl": "https://api.groq.com/openai/v1",
+   "envKey": "GROQ_API_KEY",
+   "modelEnv": "GROQ_MODEL",
+   "models": [
+    {
+     "id": "openai/gpt-oss-120b",
+     "label": "GPT-OSS 120B"
+    },
+    {
+     "id": "openai/gpt-oss-20b",
+     "label": "GPT-OSS 20B"
+    },
+    {
+     "id": "qwen/qwen3.6-27b",
+     "label": "Qwen3.6 27B"
+    },
+    {
+     "id": "qwen/qwen3.8-27b",
+     "label": "Qwen3.8 27B"
+    },
+    {
+     "id": "meta-llama/llama-prompt-guard-2-22m",
+     "label": "Llama Prompt Guard 2 22M"
+    },
+    {
+     "id": "groq/compound",
+     "label": "Compound"
+    },
+    {
+     "id": "whisper-large-v3",
+     "label": "Whisper Large v3"
+    },
+    {
+     "id": "whisper-large-v3-turbo",
+     "label": "Whisper Large v3 Turbo"
+    }
+   ],
+   "defaultModel": "openai/gpt-oss-120b",
+   "freeLimitNote": "30 RPM, 1,000/day; 30 RPM, 14,400/day; 30 RPM, 250/day; 20 RPM, 2,000/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://console.groq.com/docs/rate-limits"
+  },
+  {
+   "id": "openrouter",
+   "name": "OpenRouter",
+   "baseUrl": "https://openrouter.ai/api/v1",
+   "envKey": "OPENROUTER_API_KEY",
+   "modelEnv": "OPENROUTER_MODEL",
+   "models": [
+    {
+     "id": "cohere/north-mini-code:free",
+     "label": "Cohere: North Mini Code"
+    },
+    {
+     "id": "dots-studio/dots-3-note-preview:free",
+     "label": "Dots Studio: Dots 3 Note Preview"
+    },
+    {
+     "id": "google/gemma-4-26b-a4b-it:free",
+     "label": "Google: Gemma 4 26B A4B IT"
+    },
+    {
+     "id": "google/gemma-4-31b-it:free",
+     "label": "Google: Gemma 4 31B IT"
+    },
+    {
+     "id": "liquid/lfm-2.5-2.6b:free",
+     "label": "LiquidAI: LFM 2.5 2.6B"
+    },
+    {
+     "id": "minimax/minimax-m3.1-flash:free",
+     "label": "MiniMax: MiniMax M3.1 Flash"
+    },
+    {
+     "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+     "label": "NVIDIA: Nemotron 3 Nano Omni 30B A3B Reasoning"
+    },
+    {
+     "id": "nvidia/nemotron-3-super-120b-a12b:free",
+     "label": "NVIDIA: Nemotron 3 Super 120B A12B"
+    },
+    {
+     "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+     "label": "NVIDIA: Nemotron 3 Ultra 550B A55B"
+    },
+    {
+     "id": "nvidia/nemotron-3.5-content-safety:free",
+     "label": "NVIDIA: Nemotron 3.5 Content Safety"
+    },
+    {
+     "id": "nvidia/nemotron-3.5-lightning:free",
+     "label": "NVIDIA: Nemotron 3.5 Lightning"
+    },
+    {
+     "id": "nvidia/nemotron-3.5-super-vl:free",
+     "label": "NVIDIA: Nemotron 3.5 Super VL"
+    },
+    {
+     "id": "poolside/laguna-s-2.1:free",
+     "label": "Poolside: Laguna S 2.1"
+    },
+    {
+     "id": "poolside/laguna-xs-2.1:free",
+     "label": "Poolside: Laguna XS 2.1"
+    },
+    {
+     "id": "thinkingmachines/inkling-small:free",
+     "label": "Thinking Machines: Inkling Small"
+    },
+    {
+     "id": "thinkingmachines/inkling:free",
+     "label": "Thinking Machines: Inkling"
+    },
+    {
+     "id": "xingchen-agi/xing4.0-29b-a4b:free",
+     "label": "XingChen: Xing4.0 29B A4B"
+    }
+   ],
+   "defaultModel": "nvidia/nemotron-3-super-120b-a12b:free",
+   "freeLimitNote": "20 RPM, 50/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://openrouter.ai/models?max_price=0"
+  },
+  {
+   "id": "google-ai-studio",
+   "name": "Google AI Studio",
+   "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+   "envKey": "GEMINI_API_KEY",
+   "modelEnv": "GOOGLE_AI_STUDIO_MODEL",
+   "models": [
+    {
+     "id": "gemini-2.5-flash",
+     "label": "Gemini 2.5 Flash"
+    },
+    {
+     "id": "gemini-2.5-flash-lite",
+     "label": "Gemini 2.5 Flash Lite"
+    },
+    {
+     "id": "gemini-3-flash-preview",
+     "label": "Gemini 3 Flash Preview"
+    },
+    {
+     "id": "gemini-3.1-flash-lite",
+     "label": "Gemini 3.1 Flash Lite"
+    },
+    {
+     "id": "gemini-3.1-flash-lite-preview",
+     "label": "Gemini 3.1 Flash Lite Preview"
+    },
+    {
+     "id": "gemini-3.5-flash",
+     "label": "Gemini 3.5 Flash"
+    },
+    {
+     "id": "gemini-3.5-flash-lite",
+     "label": "Gemini 3.5 Flash Lite"
+    },
+    {
+     "id": "gemini-3.6-flash",
+     "label": "Gemini 3.6 Flash"
+    },
+    {
+     "id": "gemini-3.7-flash",
+     "label": "Gemini 3.7 Flash"
+    },
+    {
+     "id": "gemini-3.8-flash",
+     "label": "Gemini 3.8 Flash"
+    },
+    {
+     "id": "gemini-flash-latest",
+     "label": "Gemini Flash Latest"
+    },
+    {
+     "id": "gemini-flash-lite-latest",
+     "label": "Gemini Flash Lite Latest"
+    },
+    {
+     "id": "gemini-omni-1.1-flash",
+     "label": "Gemini Omni 1.1 Flash"
+    },
+    {
+     "id": "gemini-omni-flash-preview",
+     "label": "Gemini Omni Flash Preview"
+    }
+   ],
+   "defaultModel": "gemini-2.5-flash",
+   "freeLimitNote": "Rate-limited free",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://ai.google.dev/gemini-api/docs/rate-limits",
+   "excludedModels": [
+    {
+     "id": "gemini-2.5-flash-preview-tts",
+     "label": "Gemini 2.5 Flash TTS",
+     "apiStyle": "openai",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "gemini-3.1-flash-tts-preview",
+     "label": "Gemini 3.1 Flash TTS Preview",
+     "apiStyle": "openai",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "gemini-3.8-live",
+     "label": "Gemini 3.8 Live",
+     "apiStyle": "openai",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "gemini-3.8-live-extended-thinking",
+     "label": "Gemini 3.8 Live Extended Thinking",
+     "apiStyle": "openai",
+     "output": [
+      "audio"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistral",
+   "name": "Mistral",
+   "baseUrl": "https://api.mistral.ai/v1",
+   "envKey": "MISTRAL_API_KEY",
+   "modelEnv": "MISTRAL_MODEL",
+   "models": [
+    {
+     "id": "codestral-2508",
+     "label": "Codestral 2508"
+    },
+    {
+     "id": "devstral-2512",
+     "label": "Devstral 2"
+    },
+    {
+     "id": "ministral-14b-2512",
+     "label": "Ministral 14B"
+    },
+    {
+     "id": "ministral-8b-2512",
+     "label": "Ministral 3 8B"
+    },
+    {
+     "id": "ministral-3b-2410",
+     "label": "Ministral 3B"
+    },
+    {
+     "id": "ministral-3b-2512",
+     "label": "Ministral 3B (2512)"
+    },
+    {
+     "id": "mistral-large-2512",
+     "label": "Mistral Large 3"
+    },
+    {
+     "id": "mistral-medium-3-5",
+     "label": "Mistral Medium 3.5"
+    },
+    {
+     "id": "mistral-small-2603",
+     "label": "Mistral Small 4"
+    },
+    {
+     "id": "voxtral-small-2507",
+     "label": "Voxtral Small"
+    }
+   ],
+   "defaultModel": "mistral-small-2603",
+   "freeLimitNote": "Free mode; ~1B tokens/month",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://console.mistral.ai/api-keys"
+  },
+  {
+   "id": "nvidia-nim",
+   "name": "NVIDIA NIM",
+   "baseUrl": "https://integrate.api.nvidia.com/v1",
+   "envKey": "NVIDIA_API_KEY",
+   "modelEnv": "NVIDIA_MODEL",
+   "models": [
+    {
+     "id": "nvidia/nemotron-3-ultra-550b-a55b",
+     "label": "Nemotron 3 Ultra 550B"
+    },
+    {
+     "id": "deepseek-ai/deepseek-v4.1-flash",
+     "label": "DeepSeek V4.1 Flash"
+    },
+    {
+     "id": "google/diffusiongemma-26b-a4b-it",
+     "label": "DiffusionGemma 26B A4B IT"
+    },
+    {
+     "id": "nvidia/ising-calibration-1.5-31b",
+     "label": "Ising Calibration 1.5 31B"
+    },
+    {
+     "id": "meta/llama-3.2-90b-vision-instruct",
+     "label": "Llama 3.2 90B Vision"
+    },
+    {
+     "id": "meta/muse-glimmer-30b",
+     "label": "Muse Glimmer 30B"
+    },
+    {
+     "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+     "label": "Nemotron 3.5 Lightning 30B"
+    },
+    {
+     "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+     "label": "Nemotron 3.5 Super VL"
+    },
+    {
+     "id": "nvidia/nemotron-3-super-120b-a12b",
+     "label": "nemotron-3-super-120b-a12b"
+    }
+   ],
+   "defaultModel": "nvidia/nemotron-3-super-120b-a12b",
+   "freeLimitNote": "Free; up to 40 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://build.nvidia.com/settings/api-keys"
+  },
+  {
+   "id": "sambanova",
+   "name": "SambaNova Cloud",
+   "baseUrl": "https://api.sambanova.ai/v1",
+   "envKey": "SAMBANOVA_API_KEY",
+   "modelEnv": "SAMBANOVA_MODEL",
+   "models": [
+    {
+     "id": "DeepSeek-V3.1",
+     "label": "DeepSeek-V3.1"
+    },
+    {
+     "id": "DeepSeek-V3.2",
+     "label": "DeepSeek-V3.2"
+    },
+    {
+     "id": "Meta-Llama-3.3-70B-Instruct",
+     "label": "Meta-Llama-3.3-70B-Instruct"
+    },
+    {
+     "id": "gemma-4-31B-it",
+     "label": "gemma-4-31B-it"
+    },
+    {
+     "id": "gpt-oss-120b",
+     "label": "gpt-oss-120b"
+    }
+   ],
+   "defaultModel": "Meta-Llama-3.3-70B-Instruct",
+   "freeLimitNote": "20 RPM, 20/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://cloud.sambanova.ai/apis"
+  },
+  {
+   "id": "cohere",
+   "name": "Cohere",
+   "baseUrl": "https://api.cohere.com/compatibility/v1",
+   "envKey": "COHERE_API_KEY",
+   "modelEnv": "COHERE_MODEL",
+   "models": [
+    {
+     "id": "command-a-03-2025",
+     "label": "Command A"
+    },
+    {
+     "id": "command-r-plus-08-2024",
+     "label": "Command R+"
+    },
+    {
+     "id": "command-r7b-12-2024",
+     "label": "Command R7B"
+    },
+    {
+     "id": "c4ai-aya-expanse-32b",
+     "label": "Aya Expanse 32B"
+    },
+    {
+     "id": "c4ai-aya-vision-32b",
+     "label": "Aya Vision 32B"
+    },
+    {
+     "id": "cohere-transcribe-03-2026",
+     "label": "Cohere Transcribe (03-2026)"
+    },
+    {
+     "id": "cohere-transcribe-arabic-07-2026",
+     "label": "Cohere Transcribe Arabic (07-2026)"
+    },
+    {
+     "id": "command-a-plus-05-2026",
+     "label": "Command A+ (05-2026)"
+    },
+    {
+     "id": "command-a-reasoning-08-2025",
+     "label": "Command A Reasoning (08-2025)"
+    },
+    {
+     "id": "command-a-vision-07-2025",
+     "label": "Command A Vision (07-2025)"
+    },
+    {
+     "id": "command-r-08-2024",
+     "label": "Command R (08-2024)"
+    },
+    {
+     "id": "tiny-aya-earth",
+     "label": "Tiny Aya Earth"
+    },
+    {
+     "id": "tiny-aya-fire",
+     "label": "Tiny Aya Fire"
+    },
+    {
+     "id": "tiny-aya-global",
+     "label": "Tiny Aya Global"
+    },
+    {
+     "id": "tiny-aya-water",
+     "label": "Tiny Aya Water"
+    }
+   ],
+   "defaultModel": "command-a-03-2025",
+   "freeLimitNote": "20 RPM; 1,000 calls/month; 20 RPM; 1,000 calls/month; 5 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://docs.cohere.com/docs/rate-limits"
+  },
+  {
+   "id": "cloudflare-workers-ai",
+   "name": "Cloudflare Workers AI",
+   "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+   "envKey": "CLOUDFLARE_API_TOKEN",
+   "modelEnv": "CLOUDFLARE_MODEL",
+   "models": [
+    {
+     "id": "@cf/meta/llama-3.2-11b-vision-instruct",
+     "label": "Llama 3.2 11B Vision"
+    },
+    {
+     "id": "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+     "label": "DeepSeek R1 Distill Qwen 32B"
+    },
+    {
+     "id": "@cf/google/gemma-2b-it-lora",
+     "label": "Gemma 2B IT LoRA"
+    },
+    {
+     "id": "@cf/google/gemma-4-26b-a4b-it",
+     "label": "Gemma 4 26B"
+    },
+    {
+     "id": "@cf/google/gemma-7b-it-lora",
+     "label": "Gemma 7B IT LoRA"
+    },
+    {
+     "id": "@cf/aisingapore/gemma-sea-lion-v4-27b-it",
+     "label": "Gemma SEA-LION v4 27B"
+    },
+    {
+     "id": "@cf/zai-org/glm-4.7-flash",
+     "label": "GLM-4.7 Flash"
+    },
+    {
+     "id": "@cf/ibm-granite/granite-4.0-h-micro",
+     "label": "Granite 4.0 H Micro"
+    },
+    {
+     "id": "@cf/meta-llama/llama-2-7b-chat-hf-lora",
+     "label": "Llama 2 7B Chat LoRA"
+    },
+    {
+     "id": "@cf/meta/llama-3.1-8b-instruct-fp8",
+     "label": "Llama 3.1 8B"
+    },
+    {
+     "id": "@cf/meta/llama-3.2-1b-instruct",
+     "label": "Llama 3.2 1B Instruct"
+    },
+    {
+     "id": "@cf/meta/llama-3.2-3b-instruct",
+     "label": "Llama 3.2 3B"
+    },
+    {
+     "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+     "label": "Llama 3.3 70B fp8-fast"
+    },
+    {
+     "id": "@cf/meta/llama-4-scout-17b-16e-instruct",
+     "label": "Llama 4 Scout"
+    },
+    {
+     "id": "@cf/llava-hf/llava-1.5-7b-hf",
+     "label": "LLaVA 1.5 7B"
+    },
+    {
+     "id": "@cf/mistral/mistral-7b-instruct-v0.2-lora",
+     "label": "Mistral 7B Instruct v0.2 LoRA"
+    },
+    {
+     "id": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+     "label": "Mistral Small 3.1 24B"
+    },
+    {
+     "id": "@cf/nvidia/nemotron-3-120b-a12b",
+     "label": "Nemotron 3 120B"
+    },
+    {
+     "id": "@cf/qwen/qwen2.5-coder-32b-instruct",
+     "label": "Qwen2.5 Coder 32B"
+    },
+    {
+     "id": "@cf/qwen/qwen3-30b-a3b-fp8",
+     "label": "Qwen3 30B-A3B fp8"
+    },
+    {
+     "id": "@cf/qwen/qwq-32b",
+     "label": "QwQ 32B"
+    }
+   ],
+   "defaultModel": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+   "freeLimitNote": "10,000 neurons/day",
+   "needsAccountId": true,
+   "keyless": false,
+   "signupUrl": "https://dash.cloudflare.com/",
+   "accountIdEnv": "CLOUDFLARE_ACCOUNT_ID",
+   "excludedModels": [
+    {
+     "id": "@cf/deepgram/aura-1",
+     "label": "Deepgram Aura 1",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "@cf/deepgram/aura-2-en",
+     "label": "Deepgram Aura 2 English",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "@cf/deepgram/aura-2-es",
+     "label": "Deepgram Aura 2 Spanish",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "@cf/myshell-ai/melotts",
+     "label": "MeloTTS",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ]
+    },
+    {
+     "id": "@cf/moondream/moondream3.1-9b-a2b",
+     "label": "Moondream 3.1 9B A2B",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "inception-labs",
+   "name": "Inception Labs",
+   "baseUrl": "https://api.inceptionlabs.ai/v1",
+   "envKey": "INCEPTION_LABS_API_KEY",
+   "modelEnv": "INCEPTION_LABS_MODEL",
+   "models": [
+    {
+     "id": "mercury-2.5",
+     "label": "Mercury 2.5"
+    },
+    {
+     "id": "mercury-2",
+     "label": "Mercury 2"
+    },
+    {
+     "id": "mercury-3",
+     "label": "Mercury 3"
+    }
+   ],
+   "defaultModel": "mercury-2.5",
+   "freeLimitNote": "100 million free tokens per new account (one-time); 100M free tokens (one-time)",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://usefree.space/#/i/mercury-2-5"
+  },
+  {
+   "id": "opencode-zen",
+   "name": "OpenCode Zen",
+   "baseUrl": "https://opencode.ai/zen/v1",
+   "envKey": "OPENCODE_ZEN_API_KEY",
+   "modelEnv": "OPENCODE_ZEN_MODEL",
+   "models": [
+    {
+     "id": "big-pickle",
+     "label": "Big Pickle"
+    },
+    {
+     "id": "space-bunny-free",
+     "label": "Space Bunny"
+    },
+    {
+     "id": "longcat-2.5-preview-free",
+     "label": "LongCat 2.5 Preview"
+    },
+    {
+     "id": "mimo-v2.6-flash-free",
+     "label": "MiMo-V2.6-Flash"
+    },
+    {
+     "id": "mimo-v2.5-free",
+     "label": "MiMo-V2.5"
+    },
+    {
+     "id": "ling-3.0-flash-fin-free",
+     "label": "Ling 3.0 Flash Fin"
+    },
+    {
+     "id": "nemotron-3-ultra-free",
+     "label": "Nemotron 3 Ultra"
+    },
+    {
+     "id": "nemotron-3.5-lightning-free",
+     "label": "Nemotron 3.5 Lightning"
+    },
+    {
+     "id": "muse-spark-1.3-contributor-free",
+     "label": "Muse Spark 1.3 Contributor"
+    },
+    {
+     "id": "jev-1.13-free",
+     "label": "Jev 1.13"
+    }
+   ],
+   "defaultModel": "big-pickle",
+   "freeLimitNote": "Promo free (limited time)",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://opencode.ai/docs/zen"
+  },
+  {
+   "id": "z-ai",
+   "name": "Z.AI",
+   "baseUrl": "https://api.z.ai/api/paas/v4",
+   "envKey": "Z_AI_API_KEY",
+   "modelEnv": "Z_AI_MODEL",
+   "models": [
+    {
+     "id": "GLM-5.1",
+     "label": "GLM-5.1"
+    },
+    {
+     "id": "GLM-4.5-Flash",
+     "label": "GLM-4.5-Flash"
+    },
+    {
+     "id": "GLM-4.7-Flash",
+     "label": "GLM-4.7-Flash"
+    },
+    {
+     "id": "glm-4.6v-flash",
+     "label": "GLM-4.6V-Flash (vision)"
+    }
+   ],
+   "defaultModel": "GLM-5.1",
+   "freeLimitNote": "3 RPM, 1,000/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://z.ai"
+  },
+  {
+   "id": "nous-portal",
+   "name": "Nous Portal",
+   "baseUrl": "https://inference-api.nousresearch.com/v1",
+   "envKey": "NOUS_PORTAL_API_KEY",
+   "modelEnv": "NOUS_PORTAL_MODEL",
+   "models": [
+    {
+     "id": "Hermes-4-70B",
+     "label": "Hermes-4-70B"
+    },
+    {
+     "id": "Hermes-4-405B",
+     "label": "Hermes-4-405B"
+    },
+    {
+     "id": "Hermes-4.3-36B",
+     "label": "Hermes-4.3-36B"
+    },
+    {
+     "id": "meituan/longcat-2.5-preview:free",
+     "label": "LongCat 2.5 Preview"
+    },
+    {
+     "id": "ornith/ornith-1.5-122b:free",
+     "label": "Ornith 1.5 122B"
+    },
+    {
+     "id": "reflection/beam-1.0-501b-a23b:free",
+     "label": "Reflection Beam 1.0"
+    }
+   ],
+   "defaultModel": "Hermes-4-70B",
+   "freeLimitNote": "50 RPM; Free model; rate-limited",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://portal.nousresearch.com/api-docs"
+  },
+  {
+   "id": "requesty",
+   "name": "Requesty",
+   "baseUrl": "https://router.requesty.ai/v1",
+   "envKey": "REQUESTY_API_KEY",
+   "modelEnv": "REQUESTY_MODEL",
+   "models": [
+    {
+     "id": "nvidia/nemotron-3-super-120b-a12b",
+     "label": "NVIDIA: Nemotron 3 Super 120B"
+    },
+    {
+     "id": "google/gemma-4-31b-it",
+     "label": "Google: Gemma 4 31B IT"
+    },
+    {
+     "id": "mistral/leanstral-1-5",
+     "label": "Leanstral 1.5"
+    },
+    {
+     "id": "novita/inclusionai/ling-3.0-tiny",
+     "label": "Ling 3.0 Tiny"
+    },
+    {
+     "id": "nvidia/nemotron-3-nano-30b-a3b",
+     "label": "Nemotron 3 Nano 30B"
+    }
+   ],
+   "defaultModel": "nvidia/nemotron-3-super-120b-a12b",
+   "freeLimitNote": "20 RPM, 200/day; 200 requests/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://www.requesty.ai/pricing"
+  },
+  {
+   "id": "hugging-face",
+   "name": "Hugging Face",
+   "baseUrl": "https://router.huggingface.co/v1",
+   "envKey": "HUGGING_FACE_API_KEY",
+   "modelEnv": "HUGGING_FACE_MODEL",
+   "models": [
+    {
+     "id": "deepseek-ai/DeepSeek-V3",
+     "label": "DeepSeek V3"
+    }
+   ],
+   "defaultModel": "deepseek-ai/DeepSeek-V3",
+   "freeLimitNote": "$0.10/month credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "scaleway",
+   "name": "Scaleway",
+   "baseUrl": "https://api.scaleway.ai/v1",
+   "envKey": "SCALEWAY_API_KEY",
+   "modelEnv": "SCALEWAY_MODEL",
+   "models": [
+    {
+     "id": "glm-5.3",
+     "label": "GLM 5.3"
+    },
+    {
+     "id": "mistral-small-3.2-24b-instruct-2506",
+     "label": "Mistral Small 3.2 24B"
+    },
+    {
+     "id": "qwen3-235b-a22b-instruct-2507",
+     "label": "Qwen3 235B A22B Instruct 2507"
+    }
+   ],
+   "defaultModel": "glm-5.3",
+   "freeLimitNote": "1M free tokens (one-time)",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "novita-ai",
+   "name": "Novita AI",
+   "baseUrl": "https://api.novita.ai/v3/openai",
+   "envKey": "NOVITA_AI_API_KEY",
+   "modelEnv": "NOVITA_AI_MODEL",
+   "models": [
+    {
+     "id": "moonshotai/kimi-k3",
+     "label": "Kimi-K3"
+    }
+   ],
+   "defaultModel": "moonshotai/kimi-k3",
+   "freeLimitNote": "$0.50 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "fireworks-ai",
+   "name": "Fireworks AI",
+   "baseUrl": "https://api.fireworks.ai/inference/v1",
+   "envKey": "FIREWORKS_AI_API_KEY",
+   "modelEnv": "FIREWORKS_AI_MODEL",
+   "models": [
+    {
+     "id": "accounts/fireworks/models/kimi-k2p5",
+     "label": "Kimi K2.5"
+    },
+    {
+     "id": "accounts/fireworks/models/minimax-m2p5",
+     "label": "MiniMax M2.5"
+    },
+    {
+     "id": "accounts/fireworks/models/minimax-m3",
+     "label": "MiniMax M3"
+    }
+   ],
+   "defaultModel": "accounts/fireworks/models/kimi-k2p5",
+   "freeLimitNote": "$1 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "hyperbolic",
+   "name": "Hyperbolic",
+   "baseUrl": "https://api.hyperbolic.xyz/v1",
+   "envKey": "HYPERBOLIC_API_KEY",
+   "modelEnv": "HYPERBOLIC_MODEL",
+   "models": [
+    {
+     "id": "deepseek-ai/DeepSeek-R1",
+     "label": "DeepSeek R1"
+    },
+    {
+     "id": "NousResearch/Hermes-3-Llama-3.1-70B",
+     "label": "Hermes 3 70B"
+    },
+    {
+     "id": "Qwen/Qwen2.5-72B-Instruct",
+     "label": "Qwen 2.5 72B"
+    }
+   ],
+   "defaultModel": "deepseek-ai/DeepSeek-R1",
+   "freeLimitNote": "$1 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "ai21-labs",
+   "name": "AI21 Labs",
+   "baseUrl": "https://api.ai21.com/studio/v1",
+   "envKey": "AI21_LABS_API_KEY",
+   "modelEnv": "AI21_LABS_MODEL",
+   "models": [
+    {
+     "id": "jamba-large",
+     "label": "Jamba Large"
+    },
+    {
+     "id": "jamba-large-1.7",
+     "label": "jamba-large-1.7"
+    },
+    {
+     "id": "jamba-mini",
+     "label": "Jamba Mini"
+    },
+    {
+     "id": "jamba-mini-2",
+     "label": "jamba-mini-2"
+    }
+   ],
+   "defaultModel": "jamba-large",
+   "freeLimitNote": "$10 trial credit (7 days)",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "nlp-cloud",
+   "name": "NLP Cloud",
+   "baseUrl": "https://api.nlpcloud.io/v1",
+   "envKey": "NLP_CLOUD_API_KEY",
+   "modelEnv": "NLP_CLOUD_MODEL",
+   "models": [
+    {
+     "id": "llama-3-8b",
+     "label": "Llama 3 8B"
+    }
+   ],
+   "defaultModel": "llama-3-8b",
+   "freeLimitNote": "Free plan; 10,000 requests/month",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "monster-api",
+   "name": "Monster API",
+   "baseUrl": "https://api.monsterapi.ai/v1",
+   "envKey": "MONSTER_API_KEY",
+   "modelEnv": "MONSTER_API_MODEL",
+   "models": [
+    {
+     "id": "llama-3-8b-fuse",
+     "label": "Llama 3 8B Fuse"
+    }
+   ],
+   "defaultModel": "llama-3-8b-fuse",
+   "freeLimitNote": "One-time trial credits",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "bytez",
+   "name": "Bytez",
+   "baseUrl": "https://api.bytez.com/models/v2/openai/v1",
+   "envKey": "BYTEZ_API_KEY",
+   "modelEnv": "BYTEZ_MODEL",
+   "models": [
+    {
+     "id": "mistralai/Mistral-7B-Instruct-v0.3",
+     "label": "mistralai/Mistral-7B-Instruct-v0.3"
+    }
+   ],
+   "defaultModel": "mistralai/Mistral-7B-Instruct-v0.3",
+   "freeLimitNote": "$1 credit every 4 weeks",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": ""
+  },
+  {
+   "id": "publicai",
+   "name": "PublicAI",
+   "baseUrl": "https://api.publicai.co/v1",
+   "envKey": "PUBLICAI_API_KEY",
+   "modelEnv": "PUBLICAI_MODEL",
+   "models": [
+    {
+     "id": "allenai/Olmo-3-32B-Think",
+     "label": "allenai/Olmo-3-32B-Think"
+    },
+    {
+     "id": "aisingapore/Qwen-SEA-LION-v4-32B-IT",
+     "label": "Qwen SEA-LION v4 32B"
+    },
+    {
+     "id": "swiss-ai/apertus-70b-instruct",
+     "label": "swiss-ai/apertus-70b-instruct"
+    }
+   ],
+   "defaultModel": "allenai/Olmo-3-32B-Think",
+   "freeLimitNote": "Free tier; 20 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://publicai.co/"
+  },
+  {
+   "id": "aion-labs",
+   "name": "Aion Labs",
+   "baseUrl": "https://api.aionlabs.ai/v1",
+   "envKey": "AION_LABS_API_KEY",
+   "modelEnv": "AION_LABS_MODEL",
+   "models": [
+    {
+     "id": "aion-labs/aion-2.0",
+     "label": "Aion 2.0"
+    },
+    {
+     "id": "aion-labs/aion-3.0",
+     "label": "Aion 3.0"
+    },
+    {
+     "id": "aion-labs/aion-3.0-mini",
+     "label": "Aion 3.0 Mini"
+    },
+    {
+     "id": "aion-labs/aion-3.5-mini",
+     "label": "Aion 3.5 Mini"
+    },
+    {
+     "id": "aion-labs/aion-rp-llama-3.1-8b",
+     "label": "Aion-RP Llama 3.1 8B"
+    }
+   ],
+   "defaultModel": "aion-labs/aion-2.0",
+   "freeLimitNote": "Daily free credit allowance",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://www.aionlabs.ai/"
+  },
+  {
+   "id": "agnes-ai",
+   "name": "Agnes AI",
+   "baseUrl": "https://apihub.agnes-ai.com/v1",
+   "envKey": "AGNES_AI_API_KEY",
+   "modelEnv": "AGNES_AI_MODEL",
+   "models": [
+    {
+     "id": "agnes-2.0-flash",
+     "label": "Agnes 2.0 Flash"
+    },
+    {
+     "id": "agnes-2.5-flash",
+     "label": "Agnes 2.5 Flash"
+    },
+    {
+     "id": "agnes-3.0-flash",
+     "label": "Agnes 3.0 Flash"
+    }
+   ],
+   "defaultModel": "agnes-2.0-flash",
+   "freeLimitNote": "Free tier; 20 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://agnes-ai.com/"
+  },
+  {
+   "id": "llm7",
+   "name": "LLM7",
+   "baseUrl": "https://api.llm7.io/v1",
+   "envKey": "LLM7_API_KEY",
+   "modelEnv": "LLM7_MODEL",
+   "models": [
+    {
+     "id": "mistral-Nemo-Instruct-2407",
+     "label": "Mistral Nemo Instruct 2407"
+    }
+   ],
+   "defaultModel": "mistral-Nemo-Instruct-2407",
+   "freeLimitNote": "5M tokens/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://llm7.io/"
+  },
+  {
+   "id": "ainative",
+   "name": "AINative",
+   "baseUrl": "https://api.ainative.studio/v1",
+   "envKey": "AINATIVE_API_KEY",
+   "modelEnv": "AINATIVE_MODEL",
+   "models": [
+    {
+     "id": "llama-4-maverick",
+     "label": "Llama 4 Maverick"
+    },
+    {
+     "id": "nous-coder",
+     "label": "Nous Coder"
+    },
+    {
+     "id": "qwen3-14b",
+     "label": "Qwen3 14B"
+    },
+    {
+     "id": "qwen3-235b-cerebras",
+     "label": "Qwen3 235B (via t3.chat)"
+    },
+    {
+     "id": "qwen3-32b",
+     "label": "Qwen3 32B"
+    },
+    {
+     "id": "qwen3-8b",
+     "label": "Qwen3 8B"
+    }
+   ],
+   "defaultModel": "llama-4-maverick",
+   "freeLimitNote": "Free tier; rate-limited",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://ainative.studio/"
+  },
+  {
+   "id": "amd-radeon-cloud",
+   "name": "AMD Radeon Cloud",
+   "baseUrl": "https://developer.amd.com.cn/radeon/api/v1",
+   "envKey": "AMD_RADEON_CLOUD_API_KEY",
+   "modelEnv": "AMD_RADEON_CLOUD_MODEL",
+   "models": [
+    {
+     "id": "Qwen3.8-Flash-Next",
+     "label": "Qwen3.8 Flash Next"
+    }
+   ],
+   "defaultModel": "Qwen3.8-Flash-Next",
+   "freeLimitNote": "$10/day usage, resets daily",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://developer.amd.com.cn/radeon/tokenfactory"
+  },
+  {
+   "id": "agentrouter",
+   "name": "Agentrouter",
+   "baseUrl": "https://agentrouter.org/v1",
+   "envKey": "AGENTROUTER_API_KEY",
+   "modelEnv": "AGENTROUTER_MODEL",
+   "models": [
+    {
+     "id": "claude-opus-4-8",
+     "label": "Claude Opus 4.8"
+    },
+    {
+     "id": "claude-opus-5",
+     "label": "Claude Opus 5"
+    },
+    {
+     "id": "gpt-5.6-sol",
+     "label": "GPT-5.6 Sol"
+    }
+   ],
+   "defaultModel": "claude-opus-4-8",
+   "freeLimitNote": "One-time $200 credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://agentrouter.org/"
+  },
+  {
+   "id": "api-airforce",
+   "name": "Api.Airforce",
+   "baseUrl": "https://api.airforce/v1",
+   "envKey": "API_AIRFORCE_API_KEY",
+   "modelEnv": "API_AIRFORCE_MODEL",
+   "models": [
+    {
+     "id": "grok-3",
+     "label": "Grok-3"
+    },
+    {
+     "id": "llama-instant",
+     "label": "llama-instant"
+    },
+    {
+     "id": "rnj-1",
+     "label": "rnj-1"
+    },
+    {
+     "id": "unmoderated-gpt",
+     "label": "unmoderated-gpt"
+    }
+   ],
+   "defaultModel": "grok-3",
+   "freeLimitNote": "1 RPM, 1,000/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://api.airforce/"
+  },
+  {
+   "id": "baichuan",
+   "name": "Baichuan",
+   "baseUrl": "https://api.baichuan-ai.com/v1",
+   "envKey": "BAICHUAN_API_KEY",
+   "modelEnv": "BAICHUAN_MODEL",
+   "models": [
+    {
+     "id": "Baichuan4",
+     "label": "Baichuan 4"
+    }
+   ],
+   "defaultModel": "Baichuan4",
+   "freeLimitNote": "One-time free credits",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://platform.baichuan-ai.com/"
+  },
+  {
+   "id": "bazaarlink",
+   "name": "BazaarLink",
+   "baseUrl": "https://api.bazaarlink.ai/v1",
+   "envKey": "BAZAARLINK_API_KEY",
+   "modelEnv": "BAZAARLINK_MODEL",
+   "models": [
+    {
+     "id": "stealth/glyph-cluster",
+     "label": "Glyph Cluster"
+    },
+    {
+     "id": "reflection/beam",
+     "label": "Reflection Beam"
+    },
+    {
+     "id": "deepseek/deepseek-v4-flash-0731free",
+     "label": "DeepSeek V4 Flash 0731"
+    }
+   ],
+   "defaultModel": "stealth/glyph-cluster",
+   "freeLimitNote": "60 weighted units/day; 10 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://bazaarlink.ai/"
+  },
+  {
+   "id": "freemodel-dev",
+   "name": "FreeModel.dev",
+   "baseUrl": "https://api.freemodel.dev/v1",
+   "envKey": "FREEMODEL_DEV_API_KEY",
+   "modelEnv": "FREEMODEL_DEV_MODEL",
+   "models": [
+    {
+     "id": "gpt-5.4",
+     "label": "GPT-5.4"
+    },
+    {
+     "id": "gpt-5.4-mini",
+     "label": "GPT 5.4 Mini"
+    },
+    {
+     "id": "gpt-5.5",
+     "label": "GPT-5.5"
+    },
+    {
+     "id": "gpt-5.3-codex",
+     "label": "GPT-5.3 Codex"
+    }
+   ],
+   "defaultModel": "gpt-5.4",
+   "freeLimitNote": "$300 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://freemodel.dev/"
+  },
+  {
+   "id": "bluesminds",
+   "name": "BluesMinds",
+   "baseUrl": "https://api.bluesminds.com/v1",
+   "envKey": "BLUESMINDS_API_KEY",
+   "modelEnv": "BLUESMINDS_MODEL",
+   "models": [
+    {
+     "id": "gpt-4o",
+     "label": "GPT 4o"
+    },
+    {
+     "id": "claude-opus-4.5",
+     "label": "Claude Opus 4.5"
+    },
+    {
+     "id": "claude-sonnet-4.5",
+     "label": "Claude Sonnet 4.5"
+    },
+    {
+     "id": "deepseek-chat",
+     "label": "DeepSeek Chat"
+    },
+    {
+     "id": "deepseek-reasoner",
+     "label": "DeepSeek Reasoner"
+    },
+    {
+     "id": "gemini-2.0-flash",
+     "label": "Gemini 2.0 Flash"
+    },
+    {
+     "id": "gemini-2.5-pro",
+     "label": "Gemini 2.5 Pro"
+    },
+    {
+     "id": "glm-4-flash",
+     "label": "GLM 4 Flash"
+    },
+    {
+     "id": "gpt-4.1",
+     "label": "GPT 4.1"
+    },
+    {
+     "id": "gpt-4.1-mini",
+     "label": "GPT 4.1 Mini"
+    },
+    {
+     "id": "gpt-4.1-nano",
+     "label": "GPT 4.1 Nano"
+    },
+    {
+     "id": "gpt-4o-mini",
+     "label": "GPT 4o Mini"
+    },
+    {
+     "id": "kimi-k2",
+     "label": "Kimi K2"
+    },
+    {
+     "id": "qwen-max",
+     "label": "Qwen Max"
+    },
+    {
+     "id": "qwen-plus",
+     "label": "Qwen Plus"
+    },
+    {
+     "id": "qwen-turbo",
+     "label": "Qwen Turbo"
+    }
+   ],
+   "defaultModel": "gpt-4o",
+   "freeLimitNote": "$100 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://bluesminds.com/"
+  },
+  {
+   "id": "dreamprompting",
+   "name": "DreamPrompting",
+   "baseUrl": "https://api.dreamprompting.com/v1",
+   "envKey": "DREAMPROMPTING_API_KEY",
+   "modelEnv": "DREAMPROMPTING_MODEL",
+   "models": [
+    {
+     "id": "ch.at",
+     "label": "ch.at"
+    },
+    {
+     "id": "compound-mini",
+     "label": "Groq Compound Mini"
+    }
+   ],
+   "defaultModel": "ch.at",
+   "freeLimitNote": "500K tokens/day; 5,000 req/day",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://dreamprompting.com/"
+  },
+  {
+   "id": "electronhub",
+   "name": "ElectronHub",
+   "baseUrl": "https://api.electronhub.ai/v1",
+   "envKey": "ELECTRONHUB_API_KEY",
+   "modelEnv": "ELECTRONHUB_MODEL",
+   "models": [
+    {
+     "id": "gpt-5.6-luna",
+     "label": "GPT-5.6 Luna"
+    },
+    {
+     "id": "gemma-3-12b-it",
+     "label": "gemma 3 12b it"
+    },
+    {
+     "id": "gemma-3-1b",
+     "label": "Gemma 3 1B"
+    },
+    {
+     "id": "gemma-3-4b-it",
+     "label": "gemma 3 4b it"
+    },
+    {
+     "id": "gpt-5-mini",
+     "label": "GPT 5 Mini"
+    },
+    {
+     "id": "gpt-5-nano",
+     "label": "GPT 5 Nano"
+    },
+    {
+     "id": "hermes-4-14b",
+     "label": "Hermes 4 14B"
+    },
+    {
+     "id": "hunyuan-a13b-instruct",
+     "label": "Hunyuan A13B Instruct"
+    },
+    {
+     "id": "laguna-s-2.1",
+     "label": "Laguna S 2.1"
+    },
+    {
+     "id": "ling-3.0-flash-sante",
+     "label": "Ling 3.0 Flash Sante"
+    },
+    {
+     "id": "longcat-flash-chat",
+     "label": "LongCat Flash Chat"
+    },
+    {
+     "id": "o3",
+     "label": "O3"
+    },
+    {
+     "id": "o3-mini",
+     "label": "O3 Mini"
+    },
+    {
+     "id": "o4-mini",
+     "label": "O4 Mini"
+    },
+    {
+     "id": "phi-4",
+     "label": "phi 4"
+    },
+    {
+     "id": "qwen2.5-32b-instruct",
+     "label": "Qwen2.5 32B Instruct"
+    },
+    {
+     "id": "qwen2.5-72b-instruct",
+     "label": "Qwen2.5 72B Instruct"
+    },
+    {
+     "id": "qwen2.5-7b-instruct",
+     "label": "Qwen2.5 7B Instruct"
+    },
+    {
+     "id": "qwen2.5-coder-32b-instruct",
+     "label": "Qwen2.5 Coder 32B Instruct"
+    },
+    {
+     "id": "qwen2.5-coder-7b-instruct",
+     "label": "Qwen2.5 Coder 7B Instruct"
+    },
+    {
+     "id": "qwen3-30b-a3b-instruct-2507",
+     "label": "Qwen3 30B A3B Instruct 2507"
+    },
+    {
+     "id": "qwen3.8-flash",
+     "label": "Qwen3.8 Flash"
+    },
+    {
+     "id": "wizardlm-2-8x22b",
+     "label": "WizardLM-2 8x22B"
+    }
+   ],
+   "defaultModel": "gpt-5.6-luna",
+   "freeLimitNote": "~EUR 0.25/week credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://www.electronhub.ai/"
+  },
+  {
+   "id": "google-vertex-ai",
+   "name": "Google Vertex AI",
+   "baseUrl": "https://aiplatform.googleapis.com/v1",
+   "envKey": "GOOGLE_VERTEX_AI_API_KEY",
+   "modelEnv": "GOOGLE_VERTEX_AI_MODEL",
+   "models": [
+    {
+     "id": "qwen3-next-80b-instruct",
+     "label": "Qwen3 Next 80B Instruct"
+    }
+   ],
+   "defaultModel": "qwen3-next-80b-instruct",
+   "freeLimitNote": "$300 GCP trial credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://console.cloud.google.com/vertex-ai"
+  },
+  {
+   "id": "grokified",
+   "name": "Grokified",
+   "baseUrl": "https://api.grokified.com/v1",
+   "envKey": "GROKIFIED_API_KEY",
+   "modelEnv": "GROKIFIED_MODEL",
+   "models": [
+    {
+     "id": "grok-4.6",
+     "label": "grok-4.6"
+    },
+    {
+     "id": "grok-build-0.1",
+     "label": "grok-build-0.1"
+    }
+   ],
+   "defaultModel": "grok-4.6",
+   "freeLimitNote": "$5 signup credit",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://grokified.com/"
+  },
+  {
+   "id": "longcat",
+   "name": "LongCat",
+   "baseUrl": "https://api.longcat.chat/openai/v1",
+   "envKey": "LONGCAT_API_KEY",
+   "modelEnv": "LONGCAT_MODEL",
+   "models": [
+    {
+     "id": "LongCat-2.0",
+     "label": "LongCat-2.0"
+    }
+   ],
+   "defaultModel": "LongCat-2.0",
+   "freeLimitNote": "10M signup token bonus",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://longcat.chat/platform/"
+  },
+  {
+   "id": "morph",
+   "name": "Morph",
+   "baseUrl": "https://api.morphllm.com/v1",
+   "envKey": "MORPH_API_KEY",
+   "modelEnv": "MORPH_MODEL",
+   "models": [
+    {
+     "id": "morph-v3-fast",
+     "label": "morph-v3-fast"
+    },
+    {
+     "id": "morph-v3-large",
+     "label": "morph-v3-large"
+    }
+   ],
+   "defaultModel": "morph-v3-fast",
+   "freeLimitNote": "200 requests/month",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://www.morphllm.com/pricing"
+  },
+  {
+   "id": "navy",
+   "name": "Navy",
+   "baseUrl": "https://api.navy/v1",
+   "envKey": "NAVY_API_KEY",
+   "modelEnv": "NAVY_MODEL",
+   "models": [
+    {
+     "id": "navy-free-pool",
+     "label": "NavyAI free pool (150K tokens/day, shared)"
+    }
+   ],
+   "defaultModel": "navy-free-pool",
+   "freeLimitNote": "150K tokens/day; 20 RPM",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://api.navy/"
+  },
+  {
+   "id": "pollinations-ai",
+   "name": "Pollinations.ai",
+   "baseUrl": "https://gen.pollinations.ai/v1",
+   "envKey": "POLLINATIONS_AI_API_KEY",
+   "modelEnv": "POLLINATIONS_AI_MODEL",
+   "models": [
+    {
+     "id": "gemini-flash-lite",
+     "label": "Gemini Flash Lite 3.1"
+    },
+    {
+     "id": "gemini-large",
+     "label": "Gemini Large"
+    },
+    {
+     "id": "gemini-search",
+     "label": "Gemini Search"
+    },
+    {
+     "id": "glm",
+     "label": "GLM"
+    },
+    {
+     "id": "grok",
+     "label": "Grok"
+    },
+    {
+     "id": "grok-large",
+     "label": "Grok Large"
+    },
+    {
+     "id": "kimi",
+     "label": "Kimi"
+    },
+    {
+     "id": "minimax",
+     "label": "MiniMax"
+    },
+    {
+     "id": "mistral",
+     "label": "Mistral"
+    },
+    {
+     "id": "nova",
+     "label": "Nova"
+    },
+    {
+     "id": "nova-fast",
+     "label": "Nova Fast"
+    },
+    {
+     "id": "openai",
+     "label": "OpenAI"
+    },
+    {
+     "id": "openai-fast",
+     "label": "OpenAI Fast"
+    },
+    {
+     "id": "openai-large",
+     "label": "OpenAI Large"
+    },
+    {
+     "id": "perplexity-fast",
+     "label": "Perplexity Fast"
+    },
+    {
+     "id": "perplexity-reasoning",
+     "label": "Perplexity Reasoning"
+    },
+    {
+     "id": "polly",
+     "label": "Polly"
+    },
+    {
+     "id": "qwen-coder",
+     "label": "Qwen Coder"
+    },
+    {
+     "id": "qwen-coder-large",
+     "label": "Qwen Coder Large"
+    },
+    {
+     "id": "qwen-large",
+     "label": "Qwen Large"
+    },
+    {
+     "id": "qwen-vision",
+     "label": "Qwen Vision"
+    }
+   ],
+   "defaultModel": "gemini-flash-lite",
+   "freeLimitNote": "Keyless free (Pollen-throttled)",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://pollinations.ai/"
+  },
+  {
+   "id": "sea-lion",
+   "name": "SEA-LION",
+   "baseUrl": "https://api.sea-lion.ai/v1",
+   "envKey": "SEA_LION_API_KEY",
+   "modelEnv": "SEA_LION_MODEL",
+   "models": [
+    {
+     "id": "aisingapore/Llama-SEA-LION-v3.5-70B-R",
+     "label": "Llama SEA-LION v3.5 70B R"
+    },
+    {
+     "id": "aisingapore/Llama-SEA-LION-v3-70B-IT",
+     "label": "Llama SEA-LION v3 70B"
+    },
+    {
+     "id": "aisingapore/Qwen-SEA-LION-v4.5-27B-IT",
+     "label": "Qwen SEA-LION v4.5 27B"
+    }
+   ],
+   "defaultModel": "aisingapore/Llama-SEA-LION-v3.5-70B-R",
+   "freeLimitNote": "10 RPM; ~10M tokens/month",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://sea-lion.ai/"
+  },
+  {
+   "id": "septor-labs",
+   "name": "Septor Labs",
+   "baseUrl": "https://api.septorlabs.com/v1",
+   "envKey": "SEPTOR_LABS_API_KEY",
+   "modelEnv": "SEPTOR_LABS_MODEL",
+   "models": [
+    {
+     "id": "NousResearch/Hermes-3-Llama-3.1-405B",
+     "label": "Hermes 3 Llama 3.1 405B"
+    },
+    {
+     "id": "Qwen/Qwen3-Coder",
+     "label": "Qwen3 Coder"
+    }
+   ],
+   "defaultModel": "NousResearch/Hermes-3-Llama-3.1-405B",
+   "freeLimitNote": "500K tokens; 50 req/day free tier",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://septorlabs.com/"
+  },
+  {
+   "id": "siliconflow",
+   "name": "SiliconFlow",
+   "baseUrl": "https://api.siliconflow.cn/v1",
+   "envKey": "SILICONFLOW_API_KEY",
+   "modelEnv": "SILICONFLOW_MODEL",
+   "models": [
+    {
+     "id": "THUDM/glm-4-9b-0414",
+     "label": "GLM-4 9B 0414"
+    },
+    {
+     "id": "THUDM/glm-z1-9b-0414",
+     "label": "GLM-Z1 9B"
+    },
+    {
+     "id": "XingTian/Xing4.0-29B-A4B",
+     "label": "Xing4.0 29B A4B"
+    }
+   ],
+   "defaultModel": "THUDM/glm-4-9b-0414",
+   "freeLimitNote": "Free open-weight models; no card",
+   "needsAccountId": false,
+   "keyless": false,
+   "signupUrl": "https://cloud.siliconflow.cn/"
+  }
+ ],
+ "nonOpenAiProviders": [
+  {
+   "id": "ai-horde",
+   "name": "AI Horde",
+   "baseUrl": "https://aihorde.net/api/v2",
+   "apiStyle": "native",
+   "reason": "native API (nicht OpenAI-kompatibel)",
+   "keyless": true,
+   "models": [
+    {
+     "id": "koboldcpp/Angelic_Eclipse-12B",
+     "label": "Angelic Eclipse 12B",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M",
+     "label": "Cydonia 24B v4.3",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/gemma-4-31B-it-heretic",
+     "label": "Gemma 4 31B Heretic",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
+     "label": "Gemma 4 E4B Ultra Uncensored",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M",
+     "label": "Gemma 4 E4B Uncensored Aggressive",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/L3-8B-Stheno-v3.2-Q5_K_M",
+     "label": "L3-8B-Stheno-v3 2-Q5 K M",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/llama-3.2-3b-instruct-q4_k_m",
+     "label": "Llama-3 2-3B-Instruct-Q4 K M",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/L3-8B-Stheno-v3.2",
+     "label": "Llama 3 Stheno 8B v3.2",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/mini-magnum-12b-v1.1",
+     "label": "Mini Magnum 12B v1.1",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Qwen_Qwen3-0.6B-IQ4_XS",
+     "label": "Qwen3 0.6B IQ4",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Qwen/Qwen3.5-0.8B",
+     "label": "Qwen3.5 0.8B",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "koboldcpp/Rocinante-X-12B-v1",
+     "label": "Rocinante-X-12B",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+     "label": "Skyfall 31B v4.2",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    },
+    {
+     "id": "aphrodite/TheDrummer/Behemoth-128B-v3-NVFP4",
+     "label": "TheDrummer Behemoth-128B-v3-Q4 K M",
+     "apiStyle": "native",
+     "output": [
+      "text"
+     ],
+     "freeLimitNote": "Free; keyless and queue-based"
+    }
+   ]
+  },
+  {
+   "id": "speechify",
+   "name": "Speechify",
+   "baseUrl": "https://api.speechify.ai",
+   "apiStyle": "native",
+   "reason": "native API (nicht OpenAI-kompatibel)",
+   "keyless": false,
+   "models": [
+    {
+     "id": "simba-3.0",
+     "label": "Simba 3.0",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ],
+     "freeLimitNote": "500K characters (signup), then paid"
+    },
+    {
+     "id": "simba-3.2",
+     "label": "Simba 3.2",
+     "apiStyle": "native",
+     "output": [
+      "audio"
+     ],
+     "freeLimitNote": "500K characters (signup), then paid"
+    }
+   ]
+  }
+ ]
+}

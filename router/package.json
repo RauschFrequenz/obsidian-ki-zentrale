@@ -1,0 +1,20 @@
+{
+  "name": "ki-zentrale-router",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lokaler Router und MCP-Brücke für die Obsidian KI-Zentrale",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "mcp": "node mcp-bridge.ts",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test free-providers.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

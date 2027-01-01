@@ -1,0 +1,283 @@
+/* KI-Zentrale v1.4.0 – Rechter Reiter & S25 NPU (MobiInfer) */
+.ki-zentrale-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.ki-zentrale-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ki-zentrale-title {
+  margin: 0;
+  font-size: 1.05em;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ki-zentrale-npu-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ki-zentrale-npu-card.is-active {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.ki-zentrale-npu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ki-zentrale-npu-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ki-zentrale-npu-name {
+  font-weight: 600;
+  font-size: 0.98em;
+}
+
+.ki-zentrale-npu-sub {
+  font-size: 0.82em;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.ki-zentrale-switch {
+  position: relative;
+  width: 50px;
+  height: 28px;
+  min-width: 50px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  background: var(--background-modifier-border-hover, var(--background-modifier-border));
+  transition: background 0.16s ease;
+}
+
+.ki-zentrale-switch.is-on {
+  background: var(--interactive-accent);
+}
+
+.ki-zentrale-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--text-on-accent, #ffffff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.16s ease;
+}
+
+.ki-zentrale-switch.is-on .ki-zentrale-switch-knob {
+  transform: translateX(22px);
+}
+
+.ki-zentrale-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--background-primary-alt, var(--background-primary));
+  color: var(--text-muted);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.ki-zentrale-pill.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ki-zentrale-npu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ki-zentrale-npu-actions button {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 0.85em;
+  flex: 1 1 auto;
+}
+
+.ki-zentrale-status {
+  font-size: 0.83em;
+  line-height: 1.35;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.ki-zentrale-status.is-ok {
+  border-color: var(--color-green, #2ea043);
+  color: var(--text-normal);
+}
+
+.ki-zentrale-status.is-err {
+  border-color: var(--color-red, #e5534b);
+  color: var(--text-error, var(--text-normal));
+}
+
+.ki-zentrale-chat-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ki-zentrale-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+.ki-zentrale-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 32px;
+}
+
+.ki-zentrale-textarea {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+  padding: 9px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 0.95em;
+  box-sizing: border-box;
+}
+
+.ki-zentrale-send-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ki-zentrale-send-row button {
+  min-height: 40px;
+  font-weight: 600;
+}
+
+.ki-zentrale-send-primary {
+  flex: 1 1 auto;
+}
+
+.ki-zentrale-result {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ki-zentrale-result-meta {
+  font-size: 0.78em;
+  color: var(--text-muted);
+}
+
+.ki-zentrale-result-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.92em;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.ki-zentrale-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ki-zentrale-result-actions button {
+  min-height: 34px;
+  font-size: 0.83em;
+}
+
+/* KI-Zentrale v1.4.0 – 3 lokale NPU-Smart-Aktionen */
+.ki-zentrale-smart-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ki-zentrale-smart-title {
+  font-weight: 600;
+  font-size: 0.95em;
+}
+
+.ki-zentrale-smart-note,
+.ki-zentrale-smart-hint,
+.ki-zentrale-result-hint {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ki-zentrale-private-btn {
+  min-height: 40px;
+  font-weight: 600;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.ki-zentrale-private-btn.is-on {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.ki-zentrale-smart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ki-zentrale-smart-actions button {
+  min-height: 40px;
+  flex: 1 1 45%;
+  font-size: 0.88em;
+  font-weight: 600;
+}

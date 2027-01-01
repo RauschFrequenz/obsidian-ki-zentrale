@@ -1,0 +1,1840 @@
+import {
+  App, Editor, ItemView, MarkdownView, Modal, Notice, Plugin, PluginSettingTab,
+  Platform, Setting, TFile, TFolder, WorkspaceLeaf, normalizePath, parseYaml, requestUrl
+} from "obsidian";
+import {
+  GRAPH_TITLE_LIMIT, NEXT_STEPS_HEADING, PrivateOfflineBlockedError, VaultNoteInfo,
+  appendToNote, appendUnderHeading, buildGraphPrompt, buildNextStepsPrompt, isPrivateNote, isPrivateRequest,
+  planPrivateRoute, removeUnknownWikilinks, sanitizeGraphResult, selectGraphNoteTitles, stripOuterCodeFence,
+} from "./npu-actions";
+import {
+  AGENTS, AgentId, RouterUnreachableError, RunRequest, RunResponse, containsPrivateMarker, isAgent, isPrivatePath,
+  normalizeRouterUrl, sendToRouter
+} from "./router-client";
+import {
+  DirectConfig, PRIVATE_DIRECT_NOTICE, PrivateBlockedError, configuredFreeProviders, currentCatalog,
+  freeModel, freeProvider, freeProviders, isFreeProviderId, runDirect, setActiveCatalog
+} from "./free-direct";
+import { agentOptions } from "./router-client";
+import {
+  EMBEDDED_CATALOG, FREEPOOL_URL, UsefreeCatalog, catalogSummary, parseFreepool, validateCatalog
+} from "./usefree-catalog";
+import {
+  DEFAULT_LOCAL_NPU_URL, LocalNpuConfig, LocalNpuStatus,
+  callLocalNpu, normalizeLocalNpuUrl, shouldRouteToLocalNpu, testLocalNpu
+} from "./local-npu";
+
+export const VIEW_TYPE_KI_ZENTRALE = "ki-zentrale-sidebar";
+
+export type ExecutionMode = "auto" | "router" | "direct";
+const EXECUTION_MODES: Record<ExecutionMode, string> = {
+  auto: "Automatisch: PC-Router zuerst, sonst direkt (Standard)",
+  router: "Nur PC-Router",
+  direct: "Direkt: Gratis-APIs ohne PC (ideal fürs S25)",
+};
+
+interface KISettings {
+  routerUrl: string;
+  defaultAgent: AgentId;
+  inboxFolder: string;
+  runsFolder: string;
+  routerToken: string;
+  executionMode: ExecutionMode;
+  /** Nur lokal in data.json auf diesem Gerät. Standardmäßig leer. */
+  apiKeys: Record<string, string>;
+  models: Record<string, string>;
+  cloudflareAccountId: string;
+  /** Per Live-Sync aktualisierter usefree-Katalog (nur öffentliche URLs/Modellnamen). */
+  catalogCache: UsefreeCatalog | null;
+  /** Lokale S25-NPU (MobiInfer) Einstellungen. */
+  localNpuEnabled: boolean;
+  localNpuUrl: string;
+  localNpuModel: string;
+  localNpuApiKey: string;
+  routePrivateToLocalNpu: boolean;
+  /** 🔒 #privat-Offline-Modus: alle Anfragen aus dem rechten Reiter nur lokal (S25-NPU / PC-Ollama). */
+  privateOfflineMode: boolean;
+}
+
+const DEFAULTS: KISettings = {
+  routerUrl: "http://127.0.0.1:4310",
+  defaultAgent: "groq",
+  inboxFolder: "01_Inbox",
+  runsFolder: "30_Runs",
+  routerToken: "",
+  executionMode: "auto",
+  apiKeys: {},
+  models: {},
+  cloudflareAccountId: "",
+  catalogCache: null,
+  localNpuEnabled: false,
+  localNpuUrl: DEFAULT_LOCAL_NPU_URL,
+  localNpuModel: "",
+  localNpuApiKey: "",
+  routePrivateToLocalNpu: true,
+  privateOfflineMode: false,
+};
+
+function isExecutionMode(v: unknown): v is ExecutionMode {
+  return v === "auto" || v === "router" || v === "direct";
+}
+
+function cleanStringMap(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object") {
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (/^[a-z0-9][a-z0-9-]{0,80}$/.test(k) && typeof val === "string") out[k] = val;
+    }
+  }
+  return out;
+}
+
+interface Source {
+  file: TFile | null;
+  selection: string;
+  content: string;
+}
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function cleanFolder(input: string): string {
+  const value = input.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!value) throw new Error("Bitte einen Ordner angeben.");
+  const parts = value.split("/");
+  if (parts.some(p => !p || p === "." || p === ".." || p.startsWith(".") || /[\[\]#^:*?"<>|]/.test(p))) {
+    throw new Error("Ungültiger Ordner. Verwende einen relativen, sichtbaren Vault-Ordner.");
+  }
+  return normalizePath(value);
+}
+
+function splitNote(text: string): { meta: Record<string, any>; body: string } {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ""));
+  if (!m) return { meta: {}, body: text };
+  const parsed = parseYaml(m[1]);
+  return {
+    meta: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {},
+    body: text.replace(/^\uFEFF/, "").slice(m[0].length).trim(),
+  };
+}
+
+function note(meta: Record<string, unknown>, body: string): string {
+  const lines = Object.entries(meta).map(([k, v]) => k + ": " + JSON.stringify(v));
+  return "---\n" + lines.join("\n") + "\n---\n" + body.trim() + "\n";
+}
+
+function link(file: TFile): string {
+  return "[[" + file.path.replace(/\.md$/, "") + "]]";
+}
+
+function localDate(): string {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+
+function slug(text: string): string {
+  const s = text.toLowerCase()
+    .replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 42).replace(/-$/g, "");
+  return s || "auftrag";
+}
+
+function newId(text: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return localDate() + "-" + slug(text) + "-" + Date.now().toString(36) + rand;
+}
+
+function inFolder(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(folder + "/");
+}
+
+export default class KIZentralePlugin extends Plugin {
+  settings: KISettings = { ...DEFAULTS };
+  private active = new Set<string>();
+  /** Zuletzt aktive Markdown-Notiz (der rechte Reiter selbst ist beim Klick aktiv). */
+  lastMarkdownFile: TFile | null = null;
+
+  async onload(): Promise<void> {
+    const saved = (await this.loadData()) ?? {};
+    let safeNpuUrl = DEFAULT_LOCAL_NPU_URL;
+    if (typeof saved.localNpuUrl === "string" && saved.localNpuUrl.trim()) {
+      try { safeNpuUrl = normalizeLocalNpuUrl(saved.localNpuUrl); } catch { safeNpuUrl = DEFAULT_LOCAL_NPU_URL; }
+    }
+    this.settings = Object.assign({}, DEFAULTS, saved, {
+      apiKeys: cleanStringMap(saved.apiKeys),
+      models: cleanStringMap(saved.models),
+      cloudflareAccountId: typeof saved.cloudflareAccountId === "string" ? saved.cloudflareAccountId : "",
+      catalogCache: validateCatalog(saved.catalogCache),
+      localNpuEnabled: typeof saved.localNpuEnabled === "boolean" ? saved.localNpuEnabled : DEFAULTS.localNpuEnabled,
+      localNpuUrl: safeNpuUrl,
+      localNpuModel: typeof saved.localNpuModel === "string" ? saved.localNpuModel.trim() : "",
+      localNpuApiKey: typeof saved.localNpuApiKey === "string" ? saved.localNpuApiKey.trim() : "",
+      routePrivateToLocalNpu: typeof saved.routePrivateToLocalNpu === "boolean" ? saved.routePrivateToLocalNpu : DEFAULTS.routePrivateToLocalNpu,
+      privateOfflineMode: typeof saved.privateOfflineMode === "boolean" ? saved.privateOfflineMode : DEFAULTS.privateOfflineMode,
+    });
+    setActiveCatalog(this.settings.catalogCache);
+    if (!isAgent(this.settings.defaultAgent)) this.settings.defaultAgent = DEFAULTS.defaultAgent;
+    if (!isExecutionMode(this.settings.executionMode)) this.settings.executionMode = DEFAULTS.executionMode;
+
+    this.registerView(VIEW_TYPE_KI_ZENTRALE, leaf => new KIZentraleSidebarView(leaf, this));
+
+    this.addRibbonIcon("cpu", "KI-Zentrale: Rechter Reiter (S25 NPU)", () => {
+      void this.activateSidebarView(true);
+    });
+
+    this.addRibbonIcon("send", "KI-Zentrale: Auftrag senden", () => {
+      void this.openComposer();
+    });
+
+    this.addCommand({
+      id: "open-ki-zentrale-sidebar",
+      name: "KI-Zentrale (Rechter Reiter) öffnen",
+      callback: () => { void this.activateSidebarView(true); },
+    });
+
+    this.addCommand({
+      id: "toggle-local-npu",
+      name: "S25 NPU (MobiInfer) umschalten",
+      callback: () => { void this.toggleLocalNpu(); },
+    });
+
+    this.addCommand({
+      id: "test-local-npu",
+      name: "S25 NPU (MobiInfer) Verbindung testen",
+      callback: () => { void this.checkLocalNpuStatus(true); },
+    });
+
+    this.addCommand({
+      id: "toggle-private-offline-mode",
+      name: "🔒 #privat-Offline-Modus (nur NPU) umschalten",
+      callback: () => { void this.togglePrivateOfflineMode(); },
+    });
+
+    this.addCommand({
+      id: "note-for-graph",
+      name: "Aktive Notiz für Graph aufbereiten & verlinken",
+      callback: () => { void this.runSidebarActionFromCommand("graph"); },
+    });
+
+    this.addCommand({
+      id: "next-steps-summary",
+      name: "Nächste Schritte & Zusammenfassung aus Notiz",
+      callback: () => { void this.runSidebarActionFromCommand("next"); },
+    });
+
+    this.registerEvent(this.app.workspace.on("file-open", file => {
+      if (file instanceof TFile && file.extension === "md") this.lastMarkdownFile = file;
+    }));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", leaf => {
+      const view = leaf?.view;
+      if (view instanceof MarkdownView && view.file) this.lastMarkdownFile = view.file;
+    }));
+
+    this.app.workspace.onLayoutReady(() => {
+      void this.activateSidebarView(false);
+      const active = this.app.workspace.getActiveFile();
+      if (active && active.extension === "md") this.lastMarkdownFile = active;
+    });
+
+    this.addCommand({
+      id: "auftrag-senden",
+      name: "Auftrag aus Notiz oder Markierung senden",
+      callback: () => { void this.openComposer(); },
+    });
+
+    this.addCommand({
+      id: "free-auto-ausfuehren",
+      name: "Mit Gratis-KI (free-auto) ausführen",
+      callback: () => { void this.openComposer("free-auto"); },
+    });
+
+    this.addCommand({
+      id: "usefree-katalog-aktualisieren",
+      name: "usefree.space AI-Models Katalog aktualisieren",
+      callback: () => { void this.refreshCatalog(true); },
+    });
+
+    this.addCommand({
+      id: "gespeicherten-auftrag-senden",
+      name: "Gespeicherten Auftrag senden",
+      checkCallback: checking => {
+        const file = this.app.workspace.getActiveFile();
+        const enabled = !!file && file.extension === "md" && this.isTaskFile(file);
+        if (enabled && !checking && file) void this.resend(file);
+        return enabled;
+      },
+    });
+
+    this.addCommand({
+      id: "ergebnis-freigeben",
+      name: "Geprüftes Ergebnis als erledigt markieren",
+      checkCallback: checking => {
+        const file = this.app.workspace.getActiveFile();
+        const fm = file ? this.app.metadataCache.getFileCache(file)?.frontmatter : undefined;
+        const enabled = !!file && fm?.type === "run" && fm?.status === "review";
+        if (enabled && !checking && file) void this.approve(file);
+        return enabled;
+      },
+    });
+
+    this.addSettingTab(new KISettingTab(this.app, this));
+  }
+
+  private isTaskFile(file: TFile): boolean {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    if (fm?.type !== "task" || !["queued", "running", "error"].includes(String(fm.status))) return false;
+    return inFolder(file.path, this.settings.inboxFolder) ||
+      inFolder(file.path, "80_Private/" + this.settings.inboxFolder);
+  }
+
+  private async ensureFolder(folder: string): Promise<void> {
+    let current = "";
+    for (const part of cleanFolder(folder).split("/")) {
+      current = current ? current + "/" + part : part;
+      const existing = this.app.vault.getAbstractFileByPath(current);
+      if (existing) {
+        if (!(existing instanceof TFolder)) throw new Error(current + " ist kein Ordner.");
+        continue;
+      }
+      try {
+        await this.app.vault.createFolder(current);
+      } catch (e) {
+        if (!(this.app.vault.getAbstractFileByPath(current) instanceof TFolder)) throw e;
+      }
+    }
+  }
+
+  private async createNote(folder: string, id: string, content: string): Promise<TFile> {
+    await this.ensureFolder(folder);
+    for (let i = 0; i < 100; i++) {
+      const path = normalizePath(folder + "/" + id + (i ? "-" + i : "") + ".md");
+      if (!this.app.vault.getAbstractFileByPath(path) && !(await this.app.vault.adapter.exists(path))) {
+        return await this.app.vault.create(path, content);
+      }
+    }
+    throw new Error("Kein freier Dateiname gefunden.");
+  }
+
+  private async captureSource(): Promise<Source> {
+    const active = this.app.workspace.activeEditor;
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const file = active?.file ?? view?.file ?? this.app.workspace.getActiveFile();
+    if (!file || file.extension !== "md") return { file: null, selection: "", content: "" };
+    const editor: Editor | undefined = active?.file?.path === file.path
+      ? active.editor
+      : (view?.file?.path === file.path ? view.editor : undefined);
+    const selection = editor ? editor.getSelection() : "";
+    const content = await this.app.vault.read(file);
+    return { file, selection, content: editor ? editor.getValue() || content : content };
+  }
+
+  private async openComposer(preset?: AgentId): Promise<void> {
+    try {
+      new TaskModal(this.app, this, await this.captureSource(), preset).open();
+    } catch (e) {
+      new Notice("KI-Zentrale: " + message(e));
+    }
+  }
+
+  private allTextPrivate(text: string, path = ""): boolean {
+    if (isPrivatePath(path) || isPrivateNote(path, "") || containsPrivateMarker(text)) return true;
+    try {
+      const { meta } = splitNote(text);
+      if (meta.isPrivate === true || meta.private === true) return true;
+      const tags = meta.tags ?? meta.tag ?? [];
+      const arr = Array.isArray(tags) ? tags : String(tags).split(/[\s,]+/);
+      return arr.some((t: unknown) => /^#?privat(?:\/.*)?$/i.test(String(t)));
+    } catch {
+      return true; // Unlesbare Metadaten vorsichtshalber als privat behandeln.
+    }
+  }
+
+  async createTask(source: Source, agent: AgentId, prompt: string, useContext: boolean, privateFlag: boolean, model = ""): Promise<void> {
+    let context = "";
+    if (source.file && useContext) {
+      const latest = await this.app.vault.read(source.file);
+      context = source.selection || (latest || source.content);
+    }
+    // Das Einfügen des ursprünglichen editorseitigen Inhalts bleibt möglich.
+    if (source.file && useContext && !source.selection && source.content) context = source.content;
+
+    const inbox = cleanFolder(this.settings.inboxFolder);
+    const runs = cleanFolder(this.settings.runsFolder);
+    const selectedPrivate = privateFlag || containsPrivateMarker(prompt) ||
+      isPrivatePath(inbox) || isPrivatePath(runs) ||
+      (source.file ? this.allTextPrivate(source.content, source.file.path) : false) ||
+      containsPrivateMarker(context);
+    let isPrivate = selectedPrivate;
+    if (!isPrivate && source.file) {
+      isPrivate = this.allTextPrivate(await this.app.vault.read(source.file), source.file.path);
+    }
+
+    const id = newId(prompt);
+    const taskFolder = isPrivate ? "80_Private/" + (isPrivatePath(inbox) ? "01_Inbox" : inbox) : inbox;
+    const effectiveAgent: AgentId = isPrivate ? "local" : agent;
+    const body = "# " + prompt.split(/\r?\n/)[0].replace(/^#+\s*/, "").slice(0, 100) +
+      "\n\n## Auftrag\n" + prompt;
+    // Prompt und Kontext werden getrennt gespeichert, damit ein erneuter Versand identisch bleibt.
+    const meta: Record<string, unknown> = {
+      type: "task",
+      id,
+      status: "queued",
+      agent: effectiveAgent,
+      provider: isPrivate ? "local" : agent,
+      requested_agent: agent,
+      isPrivate,
+      created: new Date().toISOString(),
+      project: "[[20_Projects/Obsidian-KI-Zentrale]]",
+      source: source.file ? link(source.file) : "",
+      tags: isPrivate ? ["auftrag", "privat"] : ["auftrag"],
+    };
+    if (!isPrivate && model.trim()) meta.model = model.trim();
+    const fullBody = body + (context ? "\n\n## Kontext\n" + context : "");
+    const file = await this.createNote(taskFolder, id, note(meta, fullBody));
+    await this.dispatch(file, {
+      id, agent, prompt, context, isPrivate, sourcePath: source.file?.path ?? "",
+      ...(model.trim() && !isPrivate ? { model: model.trim() } : {}),
+    }, runs);
+  }
+
+  private async resend(file: TFile): Promise<void> {
+    try {
+      if (this.active.has(file.path)) {
+        new Notice("Dieser Auftrag wird bereits gesendet.");
+        return;
+      }
+      const text = await this.app.vault.read(file);
+      const { meta, body } = splitNote(text);
+      if (meta.type !== "task" || !["queued", "running", "error"].includes(String(meta.status))) {
+        new Notice("Diese Notiz ist kein wartender Auftrag.");
+        return;
+      }
+      const requested = meta.provider ?? meta.requested_agent ?? meta.agent;
+      if (!isAgent(requested) && requested !== "local") throw new Error("Unbekannter oder nicht direkt angebundener Agent: " + String(requested));
+      const sourceTarget = typeof meta.source === "string" ? /^\[\[([^\]|#]+)/.exec(meta.source)?.[1] : undefined;
+      let sourcePrivate = false;
+      let sourcePath = "";
+      if (sourceTarget) {
+        sourcePath = sourceTarget.endsWith(".md") ? sourceTarget : sourceTarget + ".md";
+        const src = this.app.vault.getAbstractFileByPath(sourcePath);
+        if (src instanceof TFile) sourcePrivate = this.allTextPrivate(await this.app.vault.read(src), src.path);
+      }
+      const isPrivate = this.allTextPrivate(text, file.path) || sourcePrivate ||
+        isPrivatePath(this.settings.runsFolder);
+      await this.dispatch(file, {
+        id: typeof meta.id === "string" && meta.id ? meta.id : newId(file.basename),
+        agent: requested,
+        provider: typeof meta.provider === "string" ? meta.provider : requested,
+        prompt: body,
+        context: "",
+        isPrivate,
+        sourcePath,
+        ...(typeof meta.model === "string" && meta.model.trim() && !isPrivate ? { model: meta.model.trim() } : {}),
+      }, cleanFolder(this.settings.runsFolder));
+    } catch (e) {
+      new Notice("KI-Zentrale: " + message(e));
+    }
+  }
+
+  private async dispatch(file: TFile, task: RunRequest, runs: string): Promise<void> {
+    if (this.active.has(file.path)) return;
+    this.active.add(file.path);
+    try {
+      let resultCreated = false;
+      try {
+        if (task.isPrivate && !isPrivatePath(file.path)) {
+          await this.ensureFolder("80_Private/01_Inbox");
+          const target = normalizePath("80_Private/01_Inbox/" + newId("privater-auftrag") + ".md");
+          await this.app.fileManager.renameFile(file, target);
+        }
+        await this.app.fileManager.processFrontMatter(file, fm => {
+          fm.status = "running";
+          if (task.isPrivate) {
+            fm.isPrivate = true;
+            fm.agent = "local";
+          }
+          delete fm.last_error;
+        });
+      } catch (e) {
+        new Notice("KI-Zentrale: Auftrag gespeichert, Status konnte nicht geändert werden: " + message(e));
+        return;
+      }
+
+      try {
+        const response = await this.execute(task, file);
+        const isPrivate = task.isPrivate || response.isPrivate;
+        let resultFolder = isPrivate ? "80_Private/" + (isPrivatePath(runs) ? "30_Runs" : runs) : runs;
+        let resultFile = file;
+        // Wird ein vorhandener Auftrag erst beim erneuten Senden als privat erkannt,
+        // darf sein Ergebnis nicht im öffentlichen Ergebnisordner landen.
+        const sourceLinks = task.sourcePath ? "[["+task.sourcePath.replace(/\.md$/, "")+"]]" : "";
+        const meta: Record<string, unknown> = {
+          type: "run",
+          id: task.id,
+          status: "review",
+          agent: response.agent,
+          provider: response.provider,
+          via: response.via,
+          requested_agent: task.agent,
+          model: response.model,
+          isPrivate,
+          created: new Date().toISOString(),
+          project: "[[20_Projects/Obsidian-KI-Zentrale]]",
+          task: link(file),
+          tags: isPrivate ? ["ergebnis", "privat"] : ["ergebnis"],
+        };
+
+        const body = "# Ergebnis\n\n" + response.result +
+          (response.sources.length ? "\n\n## Quellen\n" + response.sources.map(s => "- " + s).join("\n") : "") +
+          "\n\n---\nAuftrag: " + link(resultFile) + (sourceLinks ? " · Quelle: " + sourceLinks : "");
+        const result = await this.createNote(resultFolder, newId("ergebnis-" + response.agent), note(meta, body));
+        resultCreated = true;
+        await this.app.fileManager.processFrontMatter(file, fm => {
+          fm.status = "review";
+          fm.result = link(result);
+          delete fm.last_error;
+        });
+        new Notice("KI-Zentrale: Ergebnis gespeichert und bereit zur Prüfung.");
+        await this.app.workspace.getLeaf(false).openFile(result);
+      } catch (e) {
+        if (resultCreated) {
+          new Notice("KI-Zentrale: Das Ergebnis wurde gespeichert, aber die Aktualisierung ist unvollständig: " + message(e), 10000);
+          return;
+        }
+        try {
+          await this.app.fileManager.processFrontMatter(file, fm => {
+            fm.status = "queued";
+            fm.last_error = message(e);
+          });
+        } catch { /* Die ursprüngliche Auftragsnotiz bleibt erhalten. */ }
+        if (e instanceof PrivateBlockedError) {
+          new Notice(PRIVATE_DIRECT_NOTICE, 12000);
+        } else {
+          new Notice("KI-Zentrale: Auftrag bleibt gespeichert unter " + file.path +
+            ". Er kann mit „Gespeicherten Auftrag senden“ erneut gesendet werden.\n" + message(e), 10000);
+        }
+      }
+    } finally {
+      this.active.delete(file.path);
+    }
+  }
+
+  private directConfig(): DirectConfig {
+    return {
+      apiKeys: this.settings.apiKeys,
+      models: this.settings.models,
+      cloudflareAccountId: this.settings.cloudflareAccountId,
+    };
+  }
+
+  /** Prüft Privatsphäre erneut unmittelbar vor jedem Cloud-Aufruf (Notiz, Quelle, Pfade). */
+  private async recheckPrivate(file: TFile, task: RunRequest): Promise<boolean> {
+    if (task.isPrivate) return true;
+    if (isPrivatePath(file.path) || isPrivatePath(task.sourcePath) || isPrivatePath(this.settings.runsFolder)) return true;
+    if (containsPrivateMarker(task.prompt) || containsPrivateMarker(task.context)) return true;
+    if (this.allTextPrivate(await this.app.vault.read(file), file.path)) return true;
+    if (task.sourcePath) {
+      const src = this.app.vault.getAbstractFileByPath(task.sourcePath);
+      if (src instanceof TFile && this.allTextPrivate(await this.app.vault.read(src), src.path)) return true;
+    }
+    return false;
+  }
+
+  localNpuConfig(): LocalNpuConfig {
+    return {
+      enabled: this.settings.localNpuEnabled,
+      url: this.settings.localNpuUrl || DEFAULT_LOCAL_NPU_URL,
+      model: this.settings.localNpuModel || "",
+      apiKey: this.settings.localNpuApiKey || "",
+      routePrivate: this.settings.routePrivateToLocalNpu,
+    };
+  }
+
+  private httpPost = async (url: string, headers: Record<string, string>, body: string) => {
+    const res = await requestUrl({ url, method: "POST", headers, body, contentType: "application/json", throw: false });
+    return { status: res.status, text: res.text };
+  };
+
+  private httpGet = async (url: string, headers: Record<string, string>) => {
+    const res = await requestUrl({ url, method: "GET", headers, throw: false });
+    return { status: res.status, text: res.text };
+  };
+
+  async activateSidebarView(reveal = true): Promise<void> {
+    const { workspace } = this.app;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getRightLeaf(false);
+      if (!leaf) return;
+      await leaf.setViewState({ type: VIEW_TYPE_KI_ZENTRALE, active: reveal });
+    }
+    if (reveal) workspace.revealLeaf(leaf);
+  }
+
+  refreshSidebarViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)) {
+      const view = leaf.view;
+      if (view instanceof KIZentraleSidebarView) view.syncState();
+    }
+  }
+
+  async toggleLocalNpu(next?: boolean): Promise<boolean> {
+    const value = typeof next === "boolean" ? next : !this.settings.localNpuEnabled;
+    this.settings.localNpuEnabled = value;
+    await this.saveSettings();
+    this.refreshSidebarViews();
+    new Notice(
+      value
+        ? "⚡ S25 NPU (MobiInfer): AKTIV (" + this.settings.localNpuUrl + ")"
+        : "S25 NPU (MobiInfer): AUS – Standard-Routing aktiv.",
+    );
+    return value;
+  }
+
+  async checkLocalNpuStatus(notify = false): Promise<LocalNpuStatus> {
+    const st = await testLocalNpu(this.localNpuConfig(), this.httpGet);
+    if (notify) {
+      new Notice((st.ok ? "⚡ S25 NPU: " : "S25 NPU: ") + st.message, st.ok ? 6000 : 10000);
+    }
+    return st;
+  }
+
+  async openPluginSettings(): Promise<void> {
+    const settingApi = (this.app as any).setting;
+    if (settingApi?.open) {
+      settingApi.open();
+      if (settingApi.openTabById) settingApi.openTabById(this.manifest.id);
+    }
+  }
+
+  private async executeLocalNpu(task: RunRequest, isPrivate: boolean): Promise<RunResponse> {
+    const got = await callLocalNpu(task.prompt, task.context, this.localNpuConfig(), this.httpPost, this.httpGet, task.model);
+    return {
+      status: "review",
+      agent: "local-npu",
+      requestedAgent: task.agent,
+      provider: "local-npu",
+      model: got.model,
+      isPrivate,
+      result: got.result,
+      sources: [],
+      via: "local-npu",
+    };
+  }
+
+  async runSidebarChat(prompt: string, useContext: boolean, forcePrivate: boolean, noteHint?: { path: string; content: string }): Promise<{
+    result: string;
+    provider: string;
+    model: string;
+    via: "router" | "direct" | "local-npu";
+    isPrivate: boolean;
+    durationMs: number;
+    sourcePath: string;
+  }> {
+    const started = Date.now();
+    const source = useContext ? await this.captureSource() : { file: null, selection: "", content: "" };
+    const context = source.file ? (source.selection || source.content) : "";
+    let isPrivate = forcePrivate ||
+      containsPrivateMarker(prompt) ||
+      containsPrivateMarker(context) ||
+      (source.file ? this.allTextPrivate(source.content, source.file.path) : false) ||
+      isPrivateRequest({
+        offlineMode: this.settings.privateOfflineMode,
+        forcePrivate,
+        prompt,
+        notePath: source.file?.path,
+        noteContent: source.file ? source.content : undefined,
+      });
+    if (!isPrivate && noteHint && this.allTextPrivate(noteHint.content, noteHint.path)) isPrivate = true;
+    if (!isPrivate && useContext) {
+      const note = await this.getSidebarNote();
+      if (note && this.allTextPrivate(note.content, note.file.path)) isPrivate = true;
+    }
+    const npuCfg = this.localNpuConfig();
+    const target = this.settings.defaultAgent;
+    const mode = this.settings.executionMode;
+
+    if (isPrivate) {
+      return await this.runPrivateOnly(prompt, context, source.file?.path ?? "", started);
+    }
+
+    if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, false)) {
+      const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+      return {
+        result: got.result,
+        provider: "local-npu",
+        model: got.model,
+        via: "local-npu",
+        isPrivate,
+        durationMs: Date.now() - started,
+        sourcePath: source.file?.path ?? "",
+      };
+    }
+
+    if (mode === "direct") {
+      if (isPrivate) throw new PrivateBlockedError();
+      const directTarget = target === "free-auto" || isFreeProviderId(target) ? target : "free-auto";
+      const direct = await runDirect(directTarget, prompt, context, false, this.directConfig(), this.httpPost);
+      return {
+        result: direct.result,
+        provider: direct.provider,
+        model: direct.model,
+        via: "direct",
+        isPrivate: false,
+        durationMs: Date.now() - started,
+        sourcePath: source.file?.path ?? "",
+      };
+    }
+
+    const req: RunRequest = {
+      id: newId(prompt),
+      agent: isPrivate ? "local" : target,
+      provider: isPrivate ? "local" : target,
+      prompt,
+      context,
+      isPrivate,
+      sourcePath: source.file?.path ?? "",
+    };
+    try {
+      const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      return {
+        result: r.result,
+        provider: r.provider,
+        model: r.model,
+        via: "router",
+        isPrivate: r.isPrivate,
+        durationMs: Date.now() - started,
+        sourcePath: source.file?.path ?? "",
+      };
+    } catch (e) {
+      if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
+      if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, true)) {
+        const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+        return {
+          result: got.result,
+          provider: "local-npu",
+          model: got.model,
+          via: "local-npu",
+          isPrivate,
+          durationMs: Date.now() - started,
+          sourcePath: source.file?.path ?? "",
+        };
+      }
+      if (isPrivate) throw new PrivateBlockedError();
+      const directTarget = target === "free-auto" || isFreeProviderId(target) ? target : "free-auto";
+      const direct = await runDirect(directTarget, prompt, context, false, this.directConfig(), this.httpPost);
+      return {
+        result: direct.result,
+        provider: direct.provider,
+        model: direct.model,
+        via: "direct",
+        isPrivate: false,
+        durationMs: Date.now() - started,
+        sourcePath: source.file?.path ?? "",
+      };
+    }
+  }
+
+  /**
+   * Strikte lokale Ausführung für #privat: nur S25-NPU oder PC-Router (lokales Ollama).
+   * Niemals Fallback auf Cloud-APIs.
+   */
+  private async runPrivateOnly(prompt: string, context: string, sourcePath: string, started: number): Promise<{
+    result: string; provider: string; model: string; via: "router" | "direct" | "local-npu";
+    isPrivate: boolean; durationMs: number; sourcePath: string;
+  }> {
+    const plan = planPrivateRoute({
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (plan === "local-npu") {
+      let got;
+      try {
+        got = await callLocalNpu(prompt, context, this.localNpuConfig(), this.httpPost, this.httpGet);
+      } catch (e) {
+        throw new PrivateOfflineBlockedError(message(e));
+      }
+      return {
+        result: got.result, provider: "local-npu", model: got.model, via: "local-npu",
+        isPrivate: true, durationMs: Date.now() - started, sourcePath,
+      };
+    }
+    if (plan === "router-local") {
+      try {
+        const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, {
+          id: newId(prompt), agent: "local", provider: "local", prompt, context, isPrivate: true, sourcePath,
+        });
+        return {
+          result: r.result, provider: r.provider, model: r.model, via: "router",
+          isPrivate: true, durationMs: Date.now() - started, sourcePath,
+        };
+      } catch (e) {
+        throw new PrivateOfflineBlockedError(message(e));
+      }
+    }
+    throw new PrivateOfflineBlockedError();
+  }
+
+  async togglePrivateOfflineMode(next?: boolean): Promise<boolean> {
+    const value = typeof next === "boolean" ? next : !this.settings.privateOfflineMode;
+    this.settings.privateOfflineMode = value;
+    await this.saveSettings();
+    this.refreshSidebarViews();
+    new Notice(value
+      ? "🔒 #privat-Offline-Modus AKTIV: Alles aus dem rechten Reiter bleibt lokal (S25-NPU / PC-Ollama), nie Cloud."
+      : "🔓 #privat-Offline-Modus aus: Standard-Routing aktiv.");
+    return value;
+  }
+
+  /** Liefert die zuletzt aktive Markdown-Notiz samt aktuellem Inhalt (auch ungespeicherte Editor-Änderungen). */
+  async getSidebarNote(): Promise<{ file: TFile; content: string } | null> {
+    const active = this.app.workspace.getActiveFile();
+    let file: TFile | null = active && active.extension === "md" ? active : null;
+    if (!file) {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (view?.file) file = view.file;
+    }
+    if (!file && this.lastMarkdownFile && this.app.vault.getAbstractFileByPath(this.lastMarkdownFile.path) instanceof TFile) {
+      file = this.lastMarkdownFile;
+    }
+    if (!file) return null;
+    let content = await this.app.vault.read(file);
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const v = leaf.view;
+      if (v instanceof MarkdownView && v.file?.path === file.path) {
+        const val = v.editor?.getValue();
+        if (typeof val === "string" && val.length) content = val;
+        break;
+      }
+    }
+    return { file, content };
+  }
+
+  private collectVaultNotes(): VaultNoteInfo[] {
+    return this.app.vault.getMarkdownFiles().map(f => ({ path: f.path, basename: f.basename, mtime: f.stat?.mtime ?? 0 }));
+  }
+
+  async runSidebarActionFromCommand(kind: "graph" | "next"): Promise<void> {
+    await this.activateSidebarView(true);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)) {
+      const view = leaf.view;
+      if (view instanceof KIZentraleSidebarView) {
+        await view.runAction(kind);
+        return;
+      }
+    }
+  }
+
+  /** Führt ✨ Graph-Aufbereitung oder 🎯 Nächste Schritte für die aktive Notiz aus. */
+  async runNoteAction(kind: "graph" | "next"): Promise<{
+    kind: "graph" | "next";
+    result: string;
+    provider: string;
+    model: string;
+    via: "router" | "direct" | "local-npu";
+    isPrivate: boolean;
+    durationMs: number;
+    sourcePath: string;
+    originalContent: string;
+    noteTitle: string;
+  }> {
+    const noteInfo = await this.getSidebarNote();
+    if (!noteInfo) throw new Error("Keine aktive Markdown-Notiz gefunden. Bitte zuerst eine Notiz öffnen.");
+    const { file, content } = noteInfo;
+    if (!content.trim()) throw new Error("Die Notiz " + file.path + " ist leer.");
+    let prompt: string;
+    let titles: string[] = [];
+    if (kind === "graph") {
+      titles = selectGraphNoteTitles(this.collectVaultNotes(), file.path, content, GRAPH_TITLE_LIMIT);
+      prompt = buildGraphPrompt(file.basename, content, titles);
+    } else {
+      prompt = buildNextStepsPrompt(file.basename, content);
+    }
+    // Kontext ist bereits im Prompt enthalten -> kein zusätzlicher Notiz-Kontext.
+    const res = await this.runSidebarChat(prompt, false, false, { path: file.path, content });
+    let result = stripOuterCodeFence(res.result);
+    if (kind === "graph") {
+      result = removeUnknownWikilinks(result, titles, file.basename);
+      result = sanitizeGraphResult(result, content, file.path);
+    }
+    return { kind, ...res, result, sourcePath: file.path, originalContent: content, noteTitle: file.basename };
+  }
+
+  /** Schreibt nur, wenn die Notiz seit dem KI-Lauf nicht verändert wurde. */
+  private async guardUnchanged(file: TFile, original: string): Promise<string> {
+    const current = await this.app.vault.read(file);
+    if (current !== original) {
+      const latest = await this.getSidebarNote();
+      if (!(latest && latest.file.path === file.path && latest.content === original)) {
+        throw new Error("Die Notiz " + file.path + " wurde seit dem KI-Lauf geändert. Bitte die Aktion erneut ausführen.");
+      }
+    }
+    return current;
+  }
+
+  async replaceNoteWithResult(path: string, original: string, result: string): Promise<void> {
+    const f = this.app.vault.getAbstractFileByPath(path);
+    if (!(f instanceof TFile)) throw new Error("Notiz nicht gefunden: " + path);
+    await this.guardUnchanged(f, original);
+    await this.app.vault.modify(f, result.endsWith("\n") ? result : result + "\n");
+    new Notice("KI-Zentrale: Aufbereitete Fassung in " + path + " übernommen.");
+  }
+
+  async appendResultToNote(path: string, result: string, underNextSteps: boolean): Promise<void> {
+    const f = this.app.vault.getAbstractFileByPath(path);
+    if (!(f instanceof TFile)) throw new Error("Notiz nicht gefunden: " + path);
+    await this.app.vault.process(f, data => underNextSteps ? appendUnderHeading(data, result, NEXT_STEPS_HEADING) : appendToNote(data, result));
+    new Notice("KI-Zentrale: Ergebnis unten an " + path + " angehängt.");
+  }
+
+  async saveSidebarResultAsNote(
+    prompt: string,
+    res: { result: string; provider: string; model: string; via: string; isPrivate: boolean; sourcePath: string },
+  ): Promise<TFile> {
+    const runs = cleanFolder(this.settings.runsFolder);
+    const folder = res.isPrivate ? "80_Private/" + (isPrivatePath(runs) ? "30_Runs" : runs) : runs;
+    const sourceLinks = res.sourcePath ? "[[" + res.sourcePath.replace(/\.md$/, "") + "]]" : "";
+    const meta: Record<string, unknown> = {
+      type: "run",
+      id: newId(prompt),
+      status: "review",
+      agent: res.provider,
+      provider: res.provider,
+      via: res.via,
+      model: res.model,
+      isPrivate: res.isPrivate,
+      created: new Date().toISOString(),
+      project: "[[20_Projects/Obsidian-KI-Zentrale]]",
+      tags: res.isPrivate ? ["ergebnis", "privat"] : ["ergebnis"],
+    };
+    const body = "# " + prompt.split(/\r?\n/)[0].replace(/^#+\s*/, "").slice(0, 100) +
+      "\n\n## Auftrag\n" + prompt +
+      "\n\n## Ergebnis\n" + res.result +
+      (sourceLinks ? "\n\n---\nQuelle: " + sourceLinks : "");
+    const created = await this.createNote(folder, newId("ergebnis-" + res.provider), note(meta, body));
+    await this.app.workspace.getLeaf(false).openFile(created);
+    new Notice("KI-Zentrale: Antwort gespeichert unter " + created.path);
+    return created;
+  }
+
+  private async executeDirect(file: TFile, task: RunRequest): Promise<RunResponse> {
+    const isPrivate = await this.recheckPrivate(file, task);
+    const target = task.provider ?? task.agent;
+    if (shouldRouteToLocalNpu(this.localNpuConfig(), isPrivate, target, "direct", false)) {
+      return await this.executeLocalNpu(task, isPrivate);
+    }
+    if (isPrivate || task.agent === "local") {
+      if (task.agent === "local" && !isPrivate) {
+        throw new Error("Der lokale Agent (Ollama) läuft nur über den PC-Router. Auf dem Handy bitte die S25-NPU (MobiInfer) einschalten.");
+      }
+      throw new PrivateBlockedError();
+    }
+    const direct = await runDirect(target, task.prompt, task.context, isPrivate, this.directConfig(), this.httpPost, task.model);
+    return {
+      status: "review",
+      agent: direct.provider,
+      requestedAgent: task.agent,
+      provider: direct.provider,
+      model: direct.model,
+      isPrivate: false,
+      result: direct.result,
+      sources: [],
+      via: "direct",
+    };
+  }
+
+  private async execute(task: RunRequest, file?: TFile): Promise<RunResponse> {
+    const mode = this.settings.executionMode;
+    const taskFile = file;
+    const target = task.provider ?? task.agent;
+    const isPrivate = taskFile ? await this.recheckPrivate(taskFile, task) : task.isPrivate;
+
+    if (shouldRouteToLocalNpu(this.localNpuConfig(), isPrivate, target, mode, false)) {
+      return await this.executeLocalNpu(task, isPrivate);
+    }
+    if (mode === "direct") {
+      if (!taskFile) throw new Error("Auftragsnotiz nicht gefunden.");
+      return await this.executeDirect(taskFile, task);
+    }
+    try {
+      return await sendToRouter(this.settings.routerUrl, this.settings.routerToken, task);
+    } catch (e) {
+      if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
+      if (shouldRouteToLocalNpu(this.localNpuConfig(), isPrivate, target, mode, true)) {
+        new Notice("KI-Zentrale: PC-Router nicht erreichbar – nutze lokale S25-NPU (MobiInfer).");
+        return await this.executeLocalNpu(task, isPrivate);
+      }
+      if (!taskFile) throw e;
+      if (target === "local" || isPrivate) {
+        if (isPrivate) throw new PrivateBlockedError();
+        throw new Error("Der PC-Router ist nicht erreichbar. Der lokale Agent (Ollama) läuft nur über den PC; auf dem Handy bitte die S25-NPU (MobiInfer) aktivieren.");
+      }
+      new Notice("KI-Zentrale: PC-Router nicht erreichbar – weiche auf Direkt-Modus (Gratis-APIs) aus.");
+      // Klassische Cloud-Agenten (Claude, ChatGPT …) haben im Direkt-Modus keinen Schlüssel:
+      // dann die Gratis-Kette free-auto verwenden.
+      const directTarget = target === "free-auto" || isFreeProviderId(target) ? target : "free-auto";
+      return await this.executeDirect(taskFile, { ...task, provider: directTarget });
+    }
+  }
+
+  private async approve(file: TFile): Promise<void> {
+    try {
+      await this.app.fileManager.processFrontMatter(file, fm => { fm.status = "done"; });
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      const parsed = splitNote(await this.app.vault.read(file)).meta;
+      const taskLink = parsed.task ?? fm?.task;
+      const target = typeof taskLink === "string" ? /^\[\[([^\]|#]+)/.exec(taskLink)?.[1] : undefined;
+      if (target) {
+        const task = this.app.vault.getAbstractFileByPath(target.endsWith(".md") ? target : target + ".md");
+        if (task instanceof TFile) {
+          const taskMeta = splitNote(await this.app.vault.read(task)).meta;
+          if (taskMeta.type === "task") {
+            await this.app.fileManager.processFrontMatter(task, f => { f.status = "done"; });
+          }
+        }
+      }
+      new Notice("KI-Zentrale: Als erledigt markiert.");
+    } catch (e) {
+      new Notice("KI-Zentrale: " + message(e));
+    }
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+  }
+
+  /** Lädt freepool.json live und speichert den Katalog lokal in den Plugin-Daten. */
+  async refreshCatalog(notify: boolean): Promise<UsefreeCatalog | null> {
+    try {
+      const res = await requestUrl({ url: FREEPOOL_URL, method: "GET", throw: false });
+      if (res.status < 200 || res.status >= 300) throw new Error("HTTP " + res.status);
+      let data: unknown;
+      try { data = JSON.parse(res.text); } catch { throw new Error("Antwort ist kein gültiges JSON."); }
+      const catalog = parseFreepool(data, new Date().toISOString());
+      this.settings.catalogCache = catalog;
+      setActiveCatalog(catalog);
+      await this.saveSettings();
+      if (notify) {
+        const k = catalog.counts;
+        new Notice("KI-Zentrale: usefree.space-Katalog aktualisiert – " + k.openAiCompatibleProviders + " OpenAI-kompatible Anbieter, " +
+          k.openAiCompatibleChatModels + " Chat-Modelle (gesamt " + k.freepoolProviders + " Anbieter / " + k.freepoolModels + " Modelle, davon " +
+          k.nonOpenAiProviders + " nicht OpenAI-kompatibel).", 10000);
+      }
+      return catalog;
+    } catch (e) {
+      if (notify) new Notice("KI-Zentrale: Katalog konnte nicht aktualisiert werden: " + message(e) + " – bisheriger Katalog bleibt aktiv.", 10000);
+      return null;
+    }
+  }
+
+  async resetCatalog(): Promise<void> {
+    this.settings.catalogCache = null;
+    setActiveCatalog(EMBEDDED_CATALOG);
+    await this.saveSettings();
+  }
+}
+
+
+class KIZentraleSidebarView extends ItemView {
+  private npuCardEl: HTMLElement | null = null;
+  private switchBtnEl: HTMLButtonElement | null = null;
+  private pillEl: HTMLElement | null = null;
+  private subEl: HTMLElement | null = null;
+  private statusEl: HTMLElement | null = null;
+  private resultHostEl: HTMLElement | null = null;
+  private sendBtnEl: HTMLButtonElement | null = null;
+  private promptEl: HTMLTextAreaElement | null = null;
+  private useContext = true;
+  private forcePrivate = false;
+  private busy = false;
+  private privateBtnEl: HTMLButtonElement | null = null;
+  private privateHintEl: HTMLElement | null = null;
+  private actionBtnEls: HTMLButtonElement[] = [];
+  private noteLabelEl: HTMLElement | null = null;
+  private fileWatchRegistered = false;
+
+  constructor(leaf: WorkspaceLeaf, private plugin: KIZentralePlugin) {
+    super(leaf);
+  }
+
+  getViewType(): string {
+    return VIEW_TYPE_KI_ZENTRALE;
+  }
+
+  getDisplayText(): string {
+    return "KI-Zentrale";
+  }
+
+  getIcon(): string {
+    return "cpu";
+  }
+
+  async onOpen(): Promise<void> {
+    this.render();
+  }
+
+  async onClose(): Promise<void> {
+    this.contentEl.empty();
+  }
+
+  syncState(): void {
+    const on = this.plugin.settings.localNpuEnabled;
+    if (this.npuCardEl) this.npuCardEl.toggleClass("is-active", on);
+    if (this.switchBtnEl) {
+      this.switchBtnEl.toggleClass("is-on", on);
+      this.switchBtnEl.setAttr("aria-checked", on ? "true" : "false");
+    }
+    if (this.subEl) {
+      const m = this.plugin.settings.localNpuModel.trim();
+      this.subEl.setText(this.plugin.settings.localNpuUrl + (m ? " · " + m : " · Auto (/v1/models)"));
+    }
+    const priv = this.plugin.settings.privateOfflineMode;
+    if (this.privateBtnEl) {
+      this.privateBtnEl.toggleClass("is-on", priv);
+      this.privateBtnEl.setAttr("aria-pressed", priv ? "true" : "false");
+      this.privateBtnEl.setText(priv ? "🔒 #privat (nur NPU): AN" : "🔒 #privat (nur NPU)");
+    }
+    if (this.privateHintEl) {
+      this.privateHintEl.setText(priv
+        ? "Offline-Modus aktiv: Alle Anfragen bleiben lokal (S25-NPU bzw. PC-Ollama) – niemals Cloud."
+        : "Private Notizen (#privat / 80_Private) bleiben immer lokal – niemals Cloud.");
+    }
+    void this.updateNoteLabel();
+    if (this.pillEl) {
+      this.pillEl.toggleClass("is-active", on);
+      this.pillEl.setText(
+        on
+          ? "⚡ Ziel: Lokale S25-NPU (100% offline)"
+          : "🌐 Ziel: " + this.plugin.settings.defaultAgent + " (" + this.plugin.settings.executionMode + ")",
+      );
+    }
+  }
+
+  private setStatus(text: string, state: "idle" | "ok" | "err"): void {
+    if (!this.statusEl) return;
+    this.statusEl.style.display = text ? "block" : "none";
+    this.statusEl.setText(text);
+    this.statusEl.removeClass("is-ok", "is-err");
+    if (state === "ok") this.statusEl.addClass("is-ok");
+    if (state === "err") this.statusEl.addClass("is-err");
+  }
+
+  private render(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    const root = contentEl.createDiv({ cls: "ki-zentrale-sidebar" });
+
+    // Header
+    const header = root.createDiv({ cls: "ki-zentrale-header" });
+    header.createEl("h4", { cls: "ki-zentrale-title", text: "⚡ KI-Zentrale" });
+
+    // S25 NPU (MobiInfer) Switch Card
+    const card = root.createDiv({ cls: "ki-zentrale-npu-card" });
+    this.npuCardEl = card;
+
+    const row = card.createDiv({ cls: "ki-zentrale-npu-row" });
+    const labelBox = row.createDiv({ cls: "ki-zentrale-npu-label" });
+    labelBox.createDiv({ cls: "ki-zentrale-npu-name", text: "⚡ S25 NPU (MobiInfer)" });
+    this.subEl = labelBox.createDiv({ cls: "ki-zentrale-npu-sub" });
+
+    const sw = row.createEl("button", {
+      cls: "ki-zentrale-switch",
+      attr: { type: "button", role: "switch", "aria-label": "S25 NPU (MobiInfer) ein- oder ausschalten" },
+    });
+    sw.createSpan({ cls: "ki-zentrale-switch-knob" });
+    sw.addEventListener("click", () => {
+      void this.plugin.toggleLocalNpu();
+    });
+    this.switchBtnEl = sw;
+
+    this.pillEl = card.createDiv({ cls: "ki-zentrale-pill" });
+
+    const actions = card.createDiv({ cls: "ki-zentrale-npu-actions" });
+    const testBtn = actions.createEl("button", { text: "NPU testen", attr: { type: "button" } });
+    testBtn.addEventListener("click", async () => {
+      testBtn.disabled = true;
+      this.setStatus("Prüfe " + this.plugin.settings.localNpuUrl + "/models …", "idle");
+      try {
+        const st = await this.plugin.checkLocalNpuStatus(false);
+        this.setStatus((st.ok ? "✓ " : "✗ ") + st.message, st.ok ? "ok" : "err");
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+
+    const settingsBtn = actions.createEl("button", { text: "Einstellungen", attr: { type: "button" } });
+    settingsBtn.addEventListener("click", () => {
+      void this.plugin.openPluginSettings();
+    });
+
+    this.statusEl = card.createDiv({ cls: "ki-zentrale-status" });
+    this.statusEl.style.display = "none";
+
+    // Direkt-Chat / Auftrag Box
+    const chatBox = root.createDiv({ cls: "ki-zentrale-chat-box" });
+    const toggles = chatBox.createDiv({ cls: "ki-zentrale-toggles" });
+
+    const ctxLabel = toggles.createEl("label");
+    const ctxCb = ctxLabel.createEl("input", { attr: { type: "checkbox" } });
+    ctxCb.checked = this.useContext;
+    ctxCb.addEventListener("change", () => { this.useContext = ctxCb.checked; });
+    ctxLabel.createSpan({ text: "Notiz als Kontext" });
+
+    const privLabel = toggles.createEl("label");
+    const privCb = privLabel.createEl("input", { attr: { type: "checkbox" } });
+    privCb.checked = this.forcePrivate;
+    privCb.addEventListener("change", () => { this.forcePrivate = privCb.checked; });
+    privLabel.createSpan({ text: "#privat" });
+
+    const area = chatBox.createEl("textarea", {
+      cls: "ki-zentrale-textarea",
+      attr: { placeholder: "Frage oder Auftrag eingeben … (Strg+Enter zum Senden)" },
+    });
+    area.addEventListener("keydown", ev => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        void this.handleSend();
+      }
+    });
+    this.promptEl = area;
+
+    const sendRow = chatBox.createDiv({ cls: "ki-zentrale-send-row" });
+    const sendBtn = sendRow.createEl("button", {
+      cls: "mod-cta ki-zentrale-send-primary",
+      text: "Senden",
+      attr: { type: "button" },
+    });
+    sendBtn.addEventListener("click", () => { void this.handleSend(); });
+    this.sendBtnEl = sendBtn;
+
+    const modalBtn = sendRow.createEl("button", {
+      text: "Auftrag-Dialog",
+      attr: { type: "button" },
+    });
+    modalBtn.addEventListener("click", () => {
+      void (this.plugin as any).openComposer();
+    });
+
+    // v1.4.0: 3 lokale NPU-Smart-Aktionen
+    const smart = root.createDiv({ cls: "ki-zentrale-smart-card" });
+    smart.createDiv({ cls: "ki-zentrale-smart-title", text: "Lokale Smart-Aktionen" });
+    this.noteLabelEl = smart.createDiv({ cls: "ki-zentrale-smart-note" });
+
+    const privBtn = smart.createEl("button", {
+      cls: "ki-zentrale-private-btn",
+      attr: { type: "button", "aria-pressed": "false" },
+    });
+    privBtn.addEventListener("click", () => { void this.plugin.togglePrivateOfflineMode(); });
+    this.privateBtnEl = privBtn;
+    this.privateHintEl = smart.createDiv({ cls: "ki-zentrale-smart-hint" });
+
+    const smartRow = smart.createDiv({ cls: "ki-zentrale-smart-actions" });
+    const graphBtn = smartRow.createEl("button", { text: "✨ Für Graph aufbereiten", attr: { type: "button" } });
+    graphBtn.addEventListener("click", () => { void this.runAction("graph"); });
+    const nextBtn = smartRow.createEl("button", { text: "🎯 Nächste Schritte", attr: { type: "button" } });
+    nextBtn.addEventListener("click", () => { void this.runAction("next"); });
+    this.actionBtnEls = [graphBtn, nextBtn];
+
+    this.resultHostEl = root.createDiv();
+
+    if (!this.fileWatchRegistered) {
+      this.fileWatchRegistered = true;
+      this.registerEvent(this.app.workspace.on("file-open", () => { void this.updateNoteLabel(); }));
+      this.registerEvent(this.app.workspace.on("active-leaf-change", () => { void this.updateNoteLabel(); }));
+    }
+    this.syncState();
+  }
+
+  private async updateNoteLabel(): Promise<void> {
+    if (!this.noteLabelEl) return;
+    try {
+      const n = await this.plugin.getSidebarNote();
+      if (!n) {
+        this.noteLabelEl.setText("Aktive Notiz: –");
+        return;
+      }
+      const priv = isPrivateNote(n.file.path, n.content);
+      this.noteLabelEl.setText("Aktive Notiz: " + n.file.basename + (priv ? " · 🔒 #privat" : ""));
+    } catch {
+      this.noteLabelEl.setText("Aktive Notiz: –");
+    }
+  }
+
+  private setActionsDisabled(disabled: boolean): void {
+    for (const b of this.actionBtnEls) b.disabled = disabled;
+    if (this.sendBtnEl) this.sendBtnEl.disabled = disabled;
+  }
+
+  async runAction(kind: "graph" | "next"): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    this.busy = true;
+    this.setActionsDisabled(true);
+    const label = kind === "graph" ? "✨ Für Graph aufbereiten" : "🎯 Nächste Schritte";
+    this.resultHostEl.empty();
+    this.setStatus(label + ": KI arbeitet …", "idle");
+    try {
+      const res = await this.plugin.runNoteAction(kind);
+      this.setStatus("", "idle");
+      this.renderActionResult(res);
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 12000);
+    } finally {
+      this.busy = false;
+      this.setActionsDisabled(false);
+      void this.updateNoteLabel();
+    }
+  }
+
+  private renderActionResult(res: Awaited<ReturnType<KIZentralePlugin["runNoteAction"]>>): void {
+    if (!this.resultHostEl) return;
+    this.resultHostEl.empty();
+    const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+    const sec = (res.durationMs / 1000).toFixed(1);
+    box.createDiv({
+      cls: "ki-zentrale-result-meta",
+      text: (res.kind === "graph" ? "✨ Für Graph aufbereiten" : "🎯 Nächste Schritte") + " · " + res.noteTitle + " · " +
+        (res.via === "local-npu" ? "⚡ S25 NPU" : res.provider) + (res.model ? " · " + res.model : "") +
+        " · " + sec + " s" + (res.isPrivate ? " · 🔒 #privat (nur lokal)" : ""),
+    });
+    box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+    if (res.kind === "graph") {
+      box.createDiv({
+        cls: "ki-zentrale-result-hint",
+        text: "Bitte prüfen: „In aktive Notiz übernehmen“ ersetzt den Inhalt von „" + res.noteTitle + "“.",
+      });
+    }
+    const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+
+    if (res.kind === "graph") {
+      const applyBtn = act.createEl("button", { cls: "mod-cta", text: "In aktive Notiz übernehmen", attr: { type: "button" } });
+      applyBtn.addEventListener("click", () => {
+        new ConfirmReplaceModal(this.app, res.sourcePath, async () => {
+          applyBtn.disabled = true;
+          try {
+            await this.plugin.replaceNoteWithResult(res.sourcePath, res.originalContent, res.result);
+          } catch (e) {
+            new Notice("KI-Zentrale: " + message(e), 10000);
+          } finally {
+            applyBtn.disabled = false;
+          }
+        }).open();
+      });
+    }
+
+    const appendBtn = act.createEl("button", { text: "Unten anhängen", attr: { type: "button" } });
+    appendBtn.addEventListener("click", async () => {
+      appendBtn.disabled = true;
+      try {
+        await this.plugin.appendResultToNote(res.sourcePath, res.result, res.kind === "next");
+      } catch (e) {
+        new Notice("KI-Zentrale: " + message(e), 10000);
+      } finally {
+        appendBtn.disabled = false;
+      }
+    });
+
+    if (res.kind === "next") {
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote("Nächste Schritte & Zusammenfassung: " + res.noteTitle, res);
+        } catch (e) {
+          new Notice("KI-Zentrale: " + message(e), 10000);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+
+    const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(res.result);
+        new Notice("Ergebnis in Zwischenablage kopiert.");
+      } catch {
+        new Notice("Kopieren fehlgeschlagen.");
+      }
+    });
+  }
+
+  private async handleSend(): Promise<void> {
+    if (this.busy || !this.promptEl || !this.resultHostEl) return;
+    const prompt = this.promptEl.value.trim();
+    if (!prompt) {
+      new Notice("Bitte eine Frage oder einen Auftrag eingeben.");
+      this.promptEl.focus();
+      return;
+    }
+    this.busy = true;
+    if (this.sendBtnEl) {
+      this.sendBtnEl.disabled = true;
+      this.sendBtnEl.setText(this.plugin.settings.localNpuEnabled ? "⚡ NPU denkt …" : "Sende …");
+    }
+    this.resultHostEl.empty();
+    try {
+      const res = await this.plugin.runSidebarChat(prompt, this.useContext, this.forcePrivate);
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: (res.via === "local-npu" ? "⚡ S25 NPU" : res.provider) +
+          (res.model ? " · " + res.model : "") +
+          " · " + sec + " s" +
+          (res.isPrivate ? " · #privat" : ""),
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(prompt, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.busy = false;
+      if (this.sendBtnEl) {
+        this.sendBtnEl.disabled = false;
+        this.sendBtnEl.setText("Senden");
+      }
+    }
+  }
+}
+
+class ConfirmReplaceModal extends Modal {
+  constructor(app: App, private path: string, private onConfirm: () => Promise<void>) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.setTitle("In aktive Notiz übernehmen?");
+    this.contentEl.createEl("p", {
+      text: "Der gesamte Inhalt von „" + this.path + "“ wird durch die aufbereitete Fassung ersetzt. Du kannst das danach mit Strg+Z im Editor rückgängig machen.",
+    });
+    new Setting(this.contentEl)
+      .addButton(b => b.setButtonText("Abbrechen").onClick(() => this.close()))
+      .addButton(b => b.setButtonText("Übernehmen").setWarning().onClick(async () => {
+        this.close();
+        await this.onConfirm();
+      }));
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+class TaskModal extends Modal {
+  private agent: AgentId;
+  private model = "";
+  private privateFlag: boolean;
+  private prompt: string;
+  private useContext: boolean;
+  private submitted = false;
+
+  constructor(app: App, private plugin: KIZentralePlugin, private source: Source, preset?: AgentId) {
+    super(app);
+    this.agent = preset ?? plugin.settings.defaultAgent;
+    this.privateFlag = !!source.file &&
+      (isPrivatePath(source.file.path) || containsPrivateMarker(source.content));
+    this.prompt = "";
+    this.useContext = !!source.file;
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.setTitle("Auftrag an KI senden");
+    const lockedPrivate = this.privateFlag;
+
+    if (this.source.file) {
+      contentEl.createEl("p", {
+        cls: "setting-item-description",
+        text: (this.source.selection ? "Markierter Text aus: " : "Aktuelle Notiz: ") + this.source.file.path,
+      });
+    }
+
+    const modelHost = contentEl.createDiv();
+    const renderModels = () => {
+      modelHost.empty();
+      const options: Record<string, string> = { "": "Standardmodell (aus Einstellungen)" };
+      if (isFreeProviderId(this.agent)) {
+        const p = freeProvider(this.agent);
+        options[""] = "Standardmodell: " + freeModel(p, {
+          apiKeys: this.plugin.settings.apiKeys, models: this.plugin.settings.models,
+          cloudflareAccountId: this.plugin.settings.cloudflareAccountId,
+        });
+        for (const m of p.models) options[m.id] = m.label === m.id ? m.id : m.label + " (" + m.id + ")";
+      } else if (this.agent === "free-auto") {
+        for (const p of freeProviders()) {
+          for (const m of p.models) if (!(m.id in options)) options[m.id] = p.name + ": " + (m.label === m.id ? m.id : m.label);
+        }
+      }
+      if (this.model && !(this.model in options)) this.model = "";
+      new Setting(modelHost)
+        .setName("Modell (optional)")
+        .setDesc(isFreeProviderId(this.agent) || this.agent === "free-auto"
+          ? "Überschreibt das Standardmodell dieses Anbieters (Frontmatter model:)."
+          : "Für diesen Agenten gilt das im Router konfigurierte Modell.")
+        .addDropdown(d => d.addOptions(options).setValue(this.model).onChange(v => { this.model = v; }));
+    };
+
+    new Setting(contentEl)
+      .setName("Agent / Anbieter")
+      .setDesc("free-auto oder jeder Anbieter aus dem usefree.space-Katalog.")
+      .addDropdown(d => d.addOptions(agentOptions()).setValue(this.agent)
+        .onChange(v => { if (isAgent(v)) { this.agent = v; this.model = ""; renderModels(); } }));
+    renderModels();
+
+    new Setting(contentEl)
+      .setName("#privat")
+      .setDesc("Nur lokal mit Ollama verarbeiten. Bei privaten Quellnotizen ist dies verpflichtend.")
+      .addToggle(t => t.setValue(this.privateFlag).setDisabled(lockedPrivate)
+        .onChange(v => { this.privateFlag = v; }));
+
+    if (this.source.file) {
+      new Setting(contentEl)
+        .setName(this.source.selection ? "Markierung als Kontext mitsenden" : "Notiz als Kontext mitsenden")
+        .addToggle(t => t.setValue(this.useContext).onChange(v => { this.useContext = v; }));
+    }
+
+    const promptSetting = new Setting(contentEl)
+      .setName("Auftrag")
+      .setDesc(this.source.selection ? "Wenn leer, wird die Markierung als Auftrag gesendet." : "Was soll die KI erledigen?");
+    promptSetting.settingEl.addClass("ki-zentrale-prompt");
+    let area: HTMLTextAreaElement | undefined;
+    promptSetting.addTextArea(t => {
+      area = t.inputEl;
+      t.setPlaceholder("Beschreibe deinen Auftrag …").onChange(v => { this.prompt = v; });
+      t.inputEl.rows = 6;
+      t.inputEl.style.width = "100%";
+    });
+
+    new Setting(contentEl)
+      .addButton(b => b.setButtonText("Abbrechen").onClick(() => this.close()))
+      .addButton(b => b.setButtonText("Senden").setCta().onClick(async () => {
+        if (this.submitted) return;
+        const prompt = this.prompt.trim() || this.source.selection.trim();
+        if (!prompt) {
+          new Notice("Bitte gib einen Auftrag ein.");
+          area?.focus();
+          return;
+        }
+        this.submitted = true;
+        this.close();
+        try {
+          await this.plugin.createTask(this.source, this.agent,
+            prompt, this.useContext, this.privateFlag, this.model);
+        } catch (e) {
+          new Notice("KI-Zentrale: " + message(e), 10000);
+        }
+      }));
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+class KISettingTab extends PluginSettingTab {
+  /** Im Dropdown „Weiteren Anbieter konfigurieren“ gewählter Anbieter. */
+  private picked = "";
+
+  constructor(app: App, private plugin: KIZentralePlugin) { super(app, plugin); }
+
+  private cfg(): DirectConfig {
+    return {
+      apiKeys: this.plugin.settings.apiKeys,
+      models: this.plugin.settings.models,
+      cloudflareAccountId: this.plugin.settings.cloudflareAccountId,
+    };
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    this.renderLocalNpuSection(containerEl);
+
+    new Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
+
+    new Setting(containerEl)
+      .setName("Router-URL")
+      .setDesc("Standard: http://127.0.0.1:4310. Auf dem Handy die Tailscale-Adresse des PCs eintragen.")
+      .addText(t => t.setPlaceholder(DEFAULTS.routerUrl).setValue(this.plugin.settings.routerUrl)
+        .onChange(async v => {
+          try {
+            this.plugin.settings.routerUrl = normalizeRouterUrl(v);
+            t.inputEl.removeClass("is-invalid");
+            await this.plugin.saveSettings();
+          } catch {
+            t.inputEl.addClass("is-invalid");
+          }
+        }));
+
+    new Setting(containerEl)
+      .setName("Ausführungsmodus")
+      .setDesc("Automatisch versucht zuerst den PC-Router und nutzt, wenn er nicht erreichbar ist, die Gratis-APIs direkt aus Obsidian. „Direkt“ funktioniert auf dem S25 auch ohne PC. #privat-Notizen gehen niemals an Cloud-APIs.")
+      .addDropdown(d => d.addOptions({ ...EXECUTION_MODES }).setValue(this.plugin.settings.executionMode)
+        .onChange(async v => {
+          if (isExecutionMode(v)) {
+            this.plugin.settings.executionMode = v;
+            await this.plugin.saveSettings();
+          }
+        }));
+
+    new Setting(containerEl)
+      .setName("Standard-Agent")
+      .addDropdown(d => d.addOptions(agentOptions()).setValue(this.plugin.settings.defaultAgent)
+        .onChange(async v => {
+          if (isAgent(v)) {
+            this.plugin.settings.defaultAgent = v;
+            await this.plugin.saveSettings();
+          }
+        }));
+
+    this.folderSetting("Eingangsordner", "inboxFolder");
+    this.folderSetting("Ergebnisordner", "runsFolder");
+
+    new Setting(containerEl)
+      .setName("Router-Token")
+      .setDesc("Für den Zugriff vom Handy. Entspricht ROUTER_TOKEN in router/.env. Wird lokal in den Plugin-Daten gespeichert.")
+      .addText(t => {
+        t.inputEl.type = "password";
+        t.setValue(this.plugin.settings.routerToken).onChange(async v => {
+          this.plugin.settings.routerToken = v.trim();
+          await this.plugin.saveSettings();
+        });
+      });
+
+    this.renderFreeSection(containerEl);
+  }
+
+  private renderLocalNpuSection(containerEl: HTMLElement): void {
+    new Setting(containerEl)
+      .setName("⚡ Lokale S25-NPU (MobiInfer)")
+      .setHeading()
+      .setDesc("Bindet den lokalen MobiInfer OpenAI-Server (Hexagon-NPU) direkt über Loopback (127.0.0.1 / localhost) ein – komplett offline ohne Cloud.");
+
+    new Setting(containerEl)
+      .setName("Lokale S25-NPU (MobiInfer) aktivieren")
+      .setDesc("Schaltet alle Anfragen im rechten Reiter und in Aufträgen direkt auf die lokale S25-NPU um (auch per Schalter im rechten Reiter oder Befehlspalette umschaltbar).")
+      .addToggle(t => t.setValue(this.plugin.settings.localNpuEnabled).onChange(async v => {
+        this.plugin.settings.localNpuEnabled = v;
+        await this.plugin.saveSettings();
+        this.plugin.refreshSidebarViews();
+      }));
+
+    new Setting(containerEl)
+      .setName("Lokaler NPU-Server URL")
+      .setDesc("Standard: http://127.0.0.1:8080/v1. HTTP ist nur für 127.0.0.1 / localhost erlaubt; externe Server erfordern HTTPS.")
+      .addText(t => t.setPlaceholder(DEFAULT_LOCAL_NPU_URL).setValue(this.plugin.settings.localNpuUrl)
+        .onChange(async v => {
+          try {
+            this.plugin.settings.localNpuUrl = normalizeLocalNpuUrl(v);
+            t.inputEl.removeClass("is-invalid");
+            await this.plugin.saveSettings();
+            this.plugin.refreshSidebarViews();
+          } catch {
+            t.inputEl.addClass("is-invalid");
+          }
+        }));
+
+    new Setting(containerEl)
+      .setName("Lokales NPU-Modell")
+      .setDesc("Leer lassen, um automatisch das erste geladene Modell aus /v1/models zu verwenden.")
+      .addText(t => t.setPlaceholder("Automatisch (/v1/models)").setValue(this.plugin.settings.localNpuModel)
+        .onChange(async v => {
+          this.plugin.settings.localNpuModel = v.trim();
+          await this.plugin.saveSettings();
+          this.plugin.refreshSidebarViews();
+        }));
+
+    new Setting(containerEl)
+      .setName("Lokaler NPU API-Key (optional)")
+      .setDesc("Nur erforderlich, falls im MobiInfer Local API Server ein Bearer-Token gesetzt wurde.")
+      .addText(t => {
+        t.inputEl.type = "password";
+        t.setPlaceholder("Optional").setValue(this.plugin.settings.localNpuApiKey).onChange(async v => {
+          this.plugin.settings.localNpuApiKey = v.trim();
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("#privat-Notizen auf dem Handy über lokale S25-NPU routen")
+      .setDesc("Leitet #privat-Notizen im Direkt-Modus oder bei nicht erreichbarem PC-Router automatisch an die lokale S25-NPU statt sie zu blockieren.")
+      .addToggle(t => t.setValue(this.plugin.settings.routePrivateToLocalNpu).onChange(async v => {
+        this.plugin.settings.routePrivateToLocalNpu = v;
+        await this.plugin.saveSettings();
+      }));
+
+    new Setting(containerEl)
+      .setName("S25-NPU Verbindung prüfen")
+      .setDesc("Ruft GET /v1/models auf und zeigt das geladene Modell an.")
+      .addButton(b => b.setButtonText("NPU testen").onClick(async () => {
+        b.setDisabled(true);
+        try {
+          await this.plugin.checkLocalNpuStatus(true);
+        } finally {
+          b.setDisabled(false);
+        }
+      }));
+  }
+
+  private renderFreeSection(containerEl: HTMLElement): void {
+    const catalog = currentCatalog();
+    const all = freeProviders();
+    const cfg = this.cfg();
+    const active = configuredFreeProviders(cfg);
+
+    new Setting(containerEl).setName("Gratis-APIs aus usefree.space (AI-Models)").setHeading();
+    const cache = this.plugin.settings.catalogCache;
+    new Setting(containerEl)
+      .setName("usefree.space AI-Models Katalog")
+      .setDesc(catalogSummary(catalog) + ". " + (cache?.refreshedAt
+        ? "Zuletzt live aktualisiert: " + new Date(cache.refreshedAt).toLocaleString("de-DE") + "."
+        : "Eingebetteter Katalog (Stand " + (catalog.freepoolGenerated ?? "unbekannt") + ").") +
+        (catalog.nonOpenAiProviders.length
+          ? " Nicht OpenAI-kompatibel und daher nicht direkt nutzbar: " + catalog.nonOpenAiProviders.map(p => p.name + " (" + p.models.length + " Modelle, " + p.reason + ")").join("; ") + "."
+          : ""))
+      .addButton(b => b.setButtonText("Katalog von usefree.space aktualisieren").setCta().onClick(async () => {
+        b.setDisabled(true);
+        await this.plugin.refreshCatalog(true);
+        this.display();
+      }))
+      .addButton(b => b.setButtonText("Eingebetteten Katalog wiederherstellen").onClick(async () => {
+        await this.plugin.resetCatalog();
+        new Notice("KI-Zentrale: Eingebetteter usefree-Katalog wieder aktiv.");
+        this.display();
+      }));
+
+    new Setting(containerEl).setName("Aktivierte Gratis-Anbieter").setHeading()
+      .setDesc(active.length
+        ? "free-auto probiert diese Anbieter in dieser Reihenfolge; bei HTTP 429 oder Fehlern geht es zum nächsten. Schlüssel liegen nur lokal in den Plugin-Daten dieses Geräts."
+        : "Noch kein Anbieter aktiviert. Unten einen Anbieter auswählen und seinen API-Schlüssel eintragen.");
+
+    active.forEach((p, i) => {
+      new Setting(containerEl)
+        .setName((i + 1) + ". " + p.name)
+        .setDesc("Modell: " + freeModel(p, cfg) + " · Schlüssel gespeichert · " + p.id);
+      this.providerEditor(containerEl, p.id);
+    });
+
+    const activeIds = new Set(active.map(p => p.id));
+    for (const [id, key] of Object.entries(this.plugin.settings.apiKeys)) {
+      if (!key || activeIds.has(id)) continue;
+      const known = all.find(p => p.id === id);
+      new Setting(containerEl)
+        .setName(known ? known.name + " (unvollständig)" : id + " (nicht im aktuellen Katalog)")
+        .setDesc(known ? "Account-ID fehlt noch." : "Schlüssel gespeichert, Anbieter derzeit nicht im Katalog.");
+      if (known) this.providerEditor(containerEl, id);
+    }
+
+    new Setting(containerEl).setName("Weiteren Anbieter konfigurieren").setHeading();
+    const choices: Record<string, string> = { "": "– Anbieter aus usefree.space wählen –" };
+    for (const p of all) {
+      choices[p.id] = p.name + " (" + p.models.length + " Modelle)" + (activeIds.has(p.id) ? " ✓" : "");
+    }
+    if (this.picked && !(this.picked in choices)) this.picked = "";
+    new Setting(containerEl)
+      .setName("Weiteren Anbieter aus usefree.space konfigurieren")
+      .setDesc(all.length + " OpenAI-kompatible Anbieter im Katalog.")
+      .addDropdown(d => d.addOptions(choices).setValue(this.picked).onChange(v => {
+        this.picked = v;
+        this.display();
+      }));
+    if (this.picked) this.providerEditor(containerEl, this.picked);
+  }
+
+  private providerEditor(containerEl: HTMLElement, id: string): void {
+    const p = freeProvider(id);
+    const box = containerEl.createDiv({ cls: "ki-zentrale-provider" });
+    box.createEl("p", { cls: "setting-item-description", text: p.name + " · " + p.baseUrl + (p.freeLimitNote ? " · Gratis-Limit: " + p.freeLimitNote : "") });
+    new Setting(box)
+      .setName(p.name + " – API-Schlüssel")
+      .setDesc("Leer lassen entfernt den Anbieter. Variable im PC-Router: " + p.envKey)
+      .addText(t => {
+        t.inputEl.type = "password";
+        t.setPlaceholder("leer = nicht verwendet").setValue(this.plugin.settings.apiKeys[p.id] ?? "").onChange(async v => {
+          const value = v.trim();
+          if (value) this.plugin.settings.apiKeys[p.id] = value;
+          else delete this.plugin.settings.apiKeys[p.id];
+          await this.plugin.saveSettings();
+        });
+      });
+    if (p.needsAccountId) {
+      new Setting(box)
+        .setName(p.name + " – Account-ID")
+        .setDesc("Wird in die Basis-URL eingesetzt (" + p.baseUrl + ").")
+        .addText(t => {
+          t.inputEl.type = "password";
+          t.setPlaceholder("leer").setValue(this.plugin.settings.cloudflareAccountId).onChange(async v => {
+            this.plugin.settings.cloudflareAccountId = v.trim();
+            await this.plugin.saveSettings();
+          });
+        });
+    }
+    const options: Record<string, string> = {};
+    for (const m of p.models) options[m.id] = m.label === m.id ? m.id : m.label + " (" + m.id + ")";
+    const current = (this.plugin.settings.models[p.id] || "").trim() || p.defaultModel;
+    if (!(current in options)) options[current] = current;
+    new Setting(box)
+      .setName(p.name + " – Standardmodell")
+      .setDesc(p.models.length + " Gratis-Modelle laut usefree.space.")
+      .addDropdown(d => d.addOptions(options).setValue(current).onChange(async v => {
+        if (v === p.defaultModel) delete this.plugin.settings.models[p.id];
+        else this.plugin.settings.models[p.id] = v;
+        await this.plugin.saveSettings();
+      }));
+    const buttons = new Setting(box);
+    if ((this.plugin.settings.apiKeys[p.id] || "").trim()) {
+      buttons.addButton(b => b.setButtonText("Schlüssel entfernen").setWarning().onClick(async () => {
+        delete this.plugin.settings.apiKeys[p.id];
+        await this.plugin.saveSettings();
+        this.display();
+      }));
+    }
+    buttons.addButton(b => b.setButtonText("Ansicht aktualisieren").onClick(() => this.display()));
+  }
+
+  private folderSetting(name: string, key: "inboxFolder" | "runsFolder"): void {
+    new Setting(this.containerEl)
+      .setName(name)
+      .setDesc("Relativer Ordner im Vault.")
+      .addText(t => t.setPlaceholder(DEFAULTS[key]).setValue(this.plugin.settings[key])
+        .onChange(async v => {
+          try {
+            const value = cleanFolder(v);
+            const other = key === "inboxFolder" ? this.plugin.settings.runsFolder : this.plugin.settings.inboxFolder;
+            if (inFolder(value, other) || inFolder(other, value)) throw new Error("Ordner überlappen sich.");
+            this.plugin.settings[key] = value;
+            t.inputEl.removeClass("is-invalid");
+            await this.plugin.saveSettings();
+          } catch {
+            t.inputEl.addClass("is-invalid");
+          }
+        }));
+  }
+}
