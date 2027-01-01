@@ -1,10 +1,9 @@
 {
   "id": "ki-zentrale",
   "name": "KI-Zentrale",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "minAppVersion": "1.5.0",
-  "description": "Sendet Aufträge aus Notizen an die lokale S25-NPU (MobiInfer), den PC-Router oder direkt an alle kostenlosen KI-APIs aus dem usefree.space AI-Models-Katalog – inklusive rechtem Reiter mit S25-NPU-Schalter.",
+  "description": "Sendet Aufträge aus Notizen an die lokale S25-NPU (MobiInfer, auch per Tailscale), den PC-Router oder kostenlose KI-APIs (usefree.space) – inklusive Vault-Tools, Live-NPU-Check und lokalen NPU-Skills.",
   "author": "RauschFrequenz",
-  "isDesktopOnly": false,
-  "authorUrl": "https://github.com/RauschFrequenz"
+  "isDesktopOnly": false
 }

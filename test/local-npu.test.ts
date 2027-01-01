@@ -4,7 +4,10 @@ import {
   LocalNpuConfig,
   callLocalNpu,
   fetchLocalNpuModels,
+  formatLocalNpuStatusBadge,
+  formatNpuOfflineHint,
   isLoopbackHost,
+  isPrivateOrTailscaleHost,
   normalizeLocalNpuUrl,
   parseModelsResponse,
   shouldRouteToLocalNpu,
@@ -24,7 +27,7 @@ async function main() {
   // 1. Loopback URL validation
   check("isLoopbackHost erkennt 127.0.0.1, localhost und ::1",
     isLoopbackHost("127.0.0.1") && isLoopbackHost("localhost") && isLoopbackHost("::1") && isLoopbackHost("[::1]") &&
-    !isLoopbackHost("10.0.0.10") && !isLoopbackHost("example.com") && !isLoopbackHost("127.0.0.2"));
+    !isLoopbackHost("192.168.1.10") && !isLoopbackHost("example.com") && !isLoopbackHost("127.0.0.2"));
 
   check("normalizeLocalNpuUrl erlaubt http://127.0.0.1:8080/v1/",
     normalizeLocalNpuUrl("http://127.0.0.1:8080/v1/") === "http://127.0.0.1:8080/v1");
@@ -35,8 +38,9 @@ async function main() {
 
   for (const bad of [
     "http://example.com/v1",
-    "http://10.0.0.25:8080/v1",
-    "http://10.0.0.5:8080/v1",
+    "http://8.8.8.8:8080/v1",
+    "http://100.63.0.1:8080/v1",
+    "http://100.128.0.1:8080/v1",
     "http://127.0.0.1:8080/v1?foo=bar",
     "http://user:pass@127.0.0.1:8080/v1",
     "ftp://127.0.0.1:8080/v1",
@@ -139,6 +143,45 @@ async function main() {
   check("NPU AUS + routePrivate AN + Router nicht erreichbar -> #privat nutzt lokale S25 NPU", shouldRouteToLocalNpu(npuOff, true, "groq", "auto", true) === true);
   check("NPU AUS + routePrivate AUS + Direkt-Modus -> #privat nutzt NICHT S25 NPU", shouldRouteToLocalNpu(npuOffNoPriv, true, "groq", "direct") === false);
   check("Expliziter Agent local-npu -> immer S25 NPU", shouldRouteToLocalNpu(npuOffNoPriv, false, "local-npu", "auto") === true);
+
+
+  // v1.6.0: Tailscale CGNAT, MagicDNS, private LAN, timeout & status badges
+  check("isPrivateOrTailscaleHost erkennt Loopback, Tailscale CGNAT, *.ts.net und RFC1918",
+    isPrivateOrTailscaleHost("127.0.0.1") &&
+    isPrivateOrTailscaleHost("100.64.0.1") &&
+    isPrivateOrTailscaleHost("100.100.10.20") &&
+    isPrivateOrTailscaleHost("100.127.255.254") &&
+    isPrivateOrTailscaleHost("my-phone.example.ts.net") &&
+    isPrivateOrTailscaleHost("192.168.1.25") &&
+    isPrivateOrTailscaleHost("10.0.0.5") &&
+    isPrivateOrTailscaleHost("172.16.5.4") &&
+    !isPrivateOrTailscaleHost("8.8.8.8") &&
+    !isPrivateOrTailscaleHost("100.63.255.255") &&
+    !isPrivateOrTailscaleHost("100.128.0.1") &&
+    !isPrivateOrTailscaleHost("172.32.0.1") &&
+    !isPrivateOrTailscaleHost("example.com"));
+
+  check("normalizeLocalNpuUrl erlaubt Tailscale CGNAT, *.ts.net und privates LAN über HTTP",
+    normalizeLocalNpuUrl("http://100.100.10.20:8080/v1/") === "http://100.100.10.20:8080/v1" &&
+    normalizeLocalNpuUrl("http://my-phone.example.ts.net:8080/v1") === "http://my-phone.example.ts.net:8080/v1" &&
+    normalizeLocalNpuUrl("http://192.168.1.25:8080/v1") === "http://192.168.1.25:8080/v1");
+
+  const badgeOk = formatLocalNpuStatusBadge({
+    ok: true, url: "http://127.0.0.1:8080/v1", models: ["qwen4-35b", "llama-8b"], activeModel: "qwen4-35b", message: "ok",
+  });
+  check("formatLocalNpuStatusBadge zeigt grünen Status mit Modell & Zusatzanzahl",
+    badgeOk.startsWith("🟢 NPU bereit: qwen4-35b") && badgeOk.includes("+1 weitere"), badgeOk);
+
+  const badgeOff = formatLocalNpuStatusBadge({
+    ok: false, url: "http://127.0.0.1:8080/v1", models: [], activeModel: "",
+    message: formatNpuOfflineHint("http://127.0.0.1:8080/v1", new Error("Failed to fetch")),
+  });
+  check("formatLocalNpuStatusBadge zeigt roten Status mit freundlichem MobiInfer/Tailscale-Hinweis",
+    badgeOff.startsWith("🔴 NPU nicht erreichbar") && /MobiInfer/i.test(badgeOff) && /Tailscale/i.test(badgeOff), badgeOff);
+
+  const stTimeout = await testLocalNpu(baseCfg, () => new Promise(() => { /* hängt absichtlich */ }), 30);
+  check("testLocalNpu bricht bei kurzem Timeout sauber mit rotem Hinweis ab",
+    !stTimeout.ok && /Zeitüberschreitung/i.test(stTimeout.message) && /MobiInfer/i.test(stTimeout.message), stTimeout.message);
 
   console.log(failures ? "\n" + failures + " FEHLER" : "\nAlle S25-NPU-Tests bestanden");
   if (failures) process.exit(1);

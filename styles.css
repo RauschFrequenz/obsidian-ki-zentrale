@@ -1,4 +1,4 @@
-/* KI-Zentrale v1.4.0 – Rechter Reiter & S25 NPU (MobiInfer) */
+/* KI-Zentrale v1.5.0 – Rechter Reiter & S25 NPU (MobiInfer) */
 .ki-zentrale-sidebar {
   display: flex;
   flex-direction: column;
@@ -279,5 +279,139 @@
   min-height: 40px;
   flex: 1 1 45%;
   font-size: 0.88em;
+  font-weight: 600;
+}
+
+/* KI-Zentrale v1.5.0 – 🧰 Vault-Tools (Lesen & Schreiben) */
+.ki-zentrale-vault-btn {
+  min-height: 40px;
+  font-weight: 600;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.ki-zentrale-vault-btn.is-on {
+  border-color: var(--interactive-accent);
+  box-shadow: inset 0 0 0 1px var(--interactive-accent);
+}
+
+.ki-zentrale-tool-status {
+  font-size: 0.8em;
+  line-height: 1.35;
+  color: var(--text-muted);
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--background-primary);
+  border: 1px dashed var(--background-modifier-border);
+  word-break: break-word;
+}
+
+.ki-zentrale-proposal {
+  margin-top: 10px;
+  background: var(--background-secondary);
+  border: 1px solid var(--interactive-accent);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ki-zentrale-proposal.is-applied {
+  border-color: var(--color-green, #2ea043);
+}
+
+.ki-zentrale-proposal.is-discarded {
+  opacity: 0.6;
+  border-color: var(--background-modifier-border);
+}
+
+.ki-zentrale-proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ki-zentrale-proposal-badge {
+  font-size: 0.75em;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ki-zentrale-proposal-badge.is-update {
+  background: var(--color-orange, #d9822b);
+}
+
+.ki-zentrale-proposal-badge.is-append {
+  background: var(--color-blue, #3b82f6);
+}
+
+.ki-zentrale-proposal-path {
+  font-weight: 600;
+  font-size: 0.88em;
+  word-break: break-all;
+}
+
+.ki-zentrale-proposal-private {
+  font-size: 0.78em;
+  color: var(--text-muted);
+}
+
+.ki-zentrale-proposal-content {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.84em;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--background-primary);
+  user-select: text;
+}
+
+.ki-zentrale-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ki-zentrale-proposal-actions button {
+  min-height: 38px;
+  flex: 1 1 40%;
+  font-weight: 600;
+}
+
+.ki-zentrale-proposal-state {
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+.ki-zentrale-proposal-state:empty {
+  display: none;
+}
+
+.ki-zentrale-skills-title {
+  margin-top: 8px;
+  font-size: 0.78em;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ki-zentrale-skills-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ki-zentrale-skills-actions button {
+  min-height: 36px;
+  text-align: left;
+  font-size: 0.86em;
   font-weight: 600;
 }

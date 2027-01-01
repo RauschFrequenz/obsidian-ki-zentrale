@@ -21,8 +21,17 @@ import {
 } from "./usefree-catalog";
 import {
   DEFAULT_LOCAL_NPU_URL, LocalNpuConfig, LocalNpuStatus,
-  callLocalNpu, normalizeLocalNpuUrl, shouldRouteToLocalNpu, testLocalNpu
+  callLocalNpu, formatLocalNpuStatusBadge, formatNpuOfflineHint, normalizeLocalNpuUrl, shouldRouteToLocalNpu, testLocalNpu
 } from "./local-npu";
+import {
+  LOCAL_NPU_SKILLS, LocalSkillId, buildLocalSkillPrompt, getLocalSkill, selectLocalSkillRoute
+} from "./local-skills";
+import {
+  ToolChatMessage, ToolChatRequest, VaultToolHost, WriteProposal, WRITE_ACTION_BADGE,
+  isRouteAllowedForVaultTools, normalizeNotePath, parseChatCompletion, planApprovedWrite, progressText,
+  runVaultToolLoop,
+} from "./vault-tools";
+import { SYSTEM_PROMPT, ProviderError, freeChatUrl, isProviderConfigured } from "./free-direct";
 
 export const VIEW_TYPE_KI_ZENTRALE = "ki-zentrale-sidebar";
 
@@ -54,6 +63,8 @@ interface KISettings {
   routePrivateToLocalNpu: boolean;
   /** 🔒 #privat-Offline-Modus: alle Anfragen aus dem rechten Reiter nur lokal (S25-NPU / PC-Ollama). */
   privateOfflineMode: boolean;
+  /** 🧰 Vault-Tools (Lesen & Schreiben): KI darf Notizen suchen/lesen und Änderungen zur Bestätigung vorschlagen. */
+  vaultToolsEnabled: boolean;
 }
 
 const DEFAULTS: KISettings = {
@@ -73,6 +84,7 @@ const DEFAULTS: KISettings = {
   localNpuApiKey: "",
   routePrivateToLocalNpu: true,
   privateOfflineMode: false,
+  vaultToolsEnabled: true,
 };
 
 function isExecutionMode(v: unknown): v is ExecutionMode {
@@ -154,6 +166,11 @@ export default class KIZentralePlugin extends Plugin {
   private active = new Set<string>();
   /** Zuletzt aktive Markdown-Notiz (der rechte Reiter selbst ist beim Klick aktiv). */
   lastMarkdownFile: TFile | null = null;
+  /** v1.5.0: von der KI vorgeschlagene Schreibaktionen (werden erst nach ✅ Übernehmen geschrieben). */
+  vaultProposals: WriteProposal[] = [];
+  /** v1.5.0: Statuszeile der letzten Werkzeug-Nutzung (z. B. "🔍 Gelesen: Start.md"). */
+  vaultToolStatus = "";
+  vaultToolProgress: ((text: string) => void) | null = null;
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) ?? {};
@@ -172,6 +189,7 @@ export default class KIZentralePlugin extends Plugin {
       localNpuApiKey: typeof saved.localNpuApiKey === "string" ? saved.localNpuApiKey.trim() : "",
       routePrivateToLocalNpu: typeof saved.routePrivateToLocalNpu === "boolean" ? saved.routePrivateToLocalNpu : DEFAULTS.routePrivateToLocalNpu,
       privateOfflineMode: typeof saved.privateOfflineMode === "boolean" ? saved.privateOfflineMode : DEFAULTS.privateOfflineMode,
+      vaultToolsEnabled: typeof saved.vaultToolsEnabled === "boolean" ? saved.vaultToolsEnabled : DEFAULTS.vaultToolsEnabled,
     });
     setActiveCatalog(this.settings.catalogCache);
     if (!isAgent(this.settings.defaultAgent)) this.settings.defaultAgent = DEFAULTS.defaultAgent;
@@ -201,7 +219,7 @@ export default class KIZentralePlugin extends Plugin {
 
     this.addCommand({
       id: "test-local-npu",
-      name: "S25 NPU (MobiInfer) Verbindung testen",
+      name: "S25 NPU-Verbindung testen",
       callback: () => { void this.checkLocalNpuStatus(true); },
     });
 
@@ -209,6 +227,12 @@ export default class KIZentralePlugin extends Plugin {
       id: "toggle-private-offline-mode",
       name: "🔒 #privat-Offline-Modus (nur NPU) umschalten",
       callback: () => { void this.togglePrivateOfflineMode(); },
+    });
+
+    this.addCommand({
+      id: "toggle-vault-tools",
+      name: "Vault-Tools (Lesen & Schreiben) umschalten",
+      callback: () => { void this.toggleVaultTools(); },
     });
 
     this.addCommand({
@@ -222,6 +246,14 @@ export default class KIZentralePlugin extends Plugin {
       name: "Nächste Schritte & Zusammenfassung aus Notiz",
       callback: () => { void this.runSidebarActionFromCommand("next"); },
     });
+
+    for (const skill of LOCAL_NPU_SKILLS) {
+      this.addCommand({
+        id: skill.commandId,
+        name: skill.commandName,
+        callback: () => { void this.runLocalSkillFromCommand(skill.id); },
+      });
+    }
 
     this.registerEvent(this.app.workspace.on("file-open", file => {
       if (file instanceof TFile && file.extension === "md") this.lastMarkdownFile = file;
@@ -595,7 +627,7 @@ export default class KIZentralePlugin extends Plugin {
   async checkLocalNpuStatus(notify = false): Promise<LocalNpuStatus> {
     const st = await testLocalNpu(this.localNpuConfig(), this.httpGet);
     if (notify) {
-      new Notice((st.ok ? "⚡ S25 NPU: " : "S25 NPU: ") + st.message, st.ok ? 6000 : 10000);
+      new Notice(formatLocalNpuStatusBadge(st), st.ok ? 6000 : 10000);
     }
     return st;
   }
@@ -631,7 +663,13 @@ export default class KIZentralePlugin extends Plugin {
     isPrivate: boolean;
     durationMs: number;
     sourcePath: string;
+    proposals?: WriteProposal[];
+    reads?: string[];
+    toolStatus?: string;
   }> {
+    if (this.settings.vaultToolsEnabled) {
+      return await this.runSidebarChatWithVaultTools(prompt, useContext, forcePrivate, noteHint);
+    }
     const started = Date.now();
     const source = useContext ? await this.captureSource() : { file: null, selection: "", content: "" };
     const context = source.file ? (source.selection || source.content) : "";
@@ -777,6 +815,282 @@ export default class KIZentralePlugin extends Plugin {
     throw new PrivateOfflineBlockedError();
   }
 
+  // -------------------------------------------------------------------------
+  // v1.5.0: 🧰 Vault-Tools (Lesen & Schreiben)
+  // -------------------------------------------------------------------------
+
+  async toggleVaultTools(next?: boolean): Promise<boolean> {
+    const value = typeof next === "boolean" ? next : !this.settings.vaultToolsEnabled;
+    this.settings.vaultToolsEnabled = value;
+    await this.saveSettings();
+    this.refreshSidebarViews();
+    new Notice(value
+      ? "🧰 Vault-Tools AN: Die KI darf Notizen auflisten, suchen und lesen. Änderungen werden nur als Vorschlag angezeigt und erst nach ✅ Übernehmen geschrieben."
+      : "🧰 Vault-Tools AUS.");
+    return value;
+  }
+
+  private vaultToolHost(): VaultToolHost {
+    const vault = this.app.vault;
+    return {
+      listMarkdownPaths: () => vault.getMarkdownFiles().map(f => f.path),
+      exists: (path: string) => vault.getAbstractFileByPath(path) instanceof TFile,
+      read: async (path: string) => {
+        const f = vault.getAbstractFileByPath(path);
+        if (!(f instanceof TFile)) throw new Error("Notiz nicht gefunden: " + path);
+        return await vault.read(f);
+      },
+    };
+  }
+
+  private httpErrorDetail(text: string): string {
+    try {
+      const data = JSON.parse(text);
+      const err = data?.error;
+      return typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "";
+    } catch {
+      return "";
+    }
+  }
+
+  /** Lokale S25-NPU (MobiInfer) als Chat-Funktion für die Werkzeug-Schleife. */
+  private async npuToolChat(req: ToolChatRequest, modelRef: { model: string }): Promise<{ message: unknown; content: string }> {
+    const cfg = this.localNpuConfig();
+    const base = normalizeLocalNpuUrl(cfg.url || DEFAULT_LOCAL_NPU_URL);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (cfg.apiKey.trim()) headers.Authorization = "Bearer " + cfg.apiKey.trim();
+    if (!modelRef.model) {
+      modelRef.model = (cfg.model || "").trim();
+      if (!modelRef.model) {
+        const st = await testLocalNpu(cfg, this.httpGet);
+        if (!st.ok || !st.activeModel) throw new Error(st.message);
+        modelRef.model = st.activeModel;
+      }
+    }
+    const body: Record<string, unknown> = { model: modelRef.model, messages: req.messages, stream: false };
+    if (req.tools) { body.tools = req.tools; body.tool_choice = "auto"; }
+    let res;
+    try {
+      res = await this.httpPost(base + "/chat/completions", headers, JSON.stringify(body));
+    } catch (e) {
+      throw new Error(formatNpuOfflineHint(base, e));
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const detail = this.httpErrorDetail(res.text);
+      throw new ProviderError("S25 NPU (MobiInfer): HTTP " + res.status + (detail ? " – " + detail.slice(0, 200) : ""), res.status);
+    }
+    const reply = parseChatCompletion(res.text);
+    try {
+      const out = JSON.parse(res.text);
+      if (typeof out?.model === "string" && out.model.trim()) modelRef.model = out.model.trim();
+    } catch { /* Modellname optional */ }
+    return reply;
+  }
+
+  /** Gratis-Anbieter (Direkt-Modus) als Chat-Funktion. Nur für NICHT private Anfragen. */
+  private async directToolChat(target: string, req: ToolChatRequest, ref: { provider: string; model: string }): Promise<{ message: unknown; content: string }> {
+    const cfg = this.directConfig();
+    const chain = ref.provider
+      ? [freeProvider(ref.provider)]
+      : target !== "free-auto"
+        ? [freeProvider(target)]
+        : configuredFreeProviders(cfg);
+    if (!chain.length) throw new Error("Kein Gratis-Anbieter konfiguriert. Bitte mindestens einen API-Schlüssel (z. B. Groq) in den KI-Zentrale-Einstellungen eintragen.");
+    const errors: string[] = [];
+    for (const p of chain) {
+      if (!isProviderConfigured(p, cfg)) {
+        errors.push(p.name + " ist nicht konfiguriert.");
+        continue;
+      }
+      const model = freeModel(p, cfg);
+      const body: Record<string, unknown> = { model, messages: req.messages, stream: false };
+      if (req.tools) { body.tools = req.tools; body.tool_choice = "auto"; }
+      try {
+        const res = await this.httpPost(freeChatUrl(p, cfg), {
+          Authorization: "Bearer " + (cfg.apiKeys[p.id] || "").trim(),
+          "Content-Type": "application/json",
+        }, JSON.stringify(body));
+        if (res.status < 200 || res.status >= 300) {
+          const detail = this.httpErrorDetail(res.text);
+          throw new ProviderError(p.name + ": HTTP " + res.status + (detail ? " – " + detail.slice(0, 200) : ""), res.status);
+        }
+        const reply = parseChatCompletion(res.text);
+        ref.provider = p.id;
+        try {
+          const out = JSON.parse(res.text);
+          ref.model = typeof out?.model === "string" && out.model.trim() ? out.model.trim() : model;
+        } catch { ref.model = model; }
+        return reply;
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e));
+        // Hat ein Anbieter den Verlauf bereits begonnen, nicht mitten im Verlauf wechseln.
+        if (ref.provider) throw e;
+      }
+    }
+    throw new Error("Alle konfigurierten Gratis-Anbieter sind fehlgeschlagen: " + errors.join(" | "));
+  }
+
+  /** PC-Router als Chat-Funktion (Text-Protokoll mit ```tool_call```-Blöcken, da der Router nur Text zurückgibt). */
+  private async routerToolChat(req: ToolChatRequest, agent: AgentId, isPrivate: boolean, ref: { provider: string; model: string }): Promise<{ message: unknown; content: string }> {
+    const sys = req.messages.filter(m => m.role === "system").map(m => m.content).join("\n\n");
+    const rest = req.messages.filter(m => m.role !== "system");
+    const transcript = rest.map(m => {
+      const who = m.role === "assistant" ? "ASSISTENT" : m.role === "tool" ? "WERKZEUG " + (m.name ?? "") : "NUTZER";
+      const calls = m.tool_calls ? "\n" + JSON.stringify(m.tool_calls) : "";
+      return "[" + who + "]\n" + (m.content || "") + calls;
+    }).join("\n\n");
+    const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, {
+      id: newId("vault-tools"),
+      agent: isPrivate ? "local" : agent,
+      provider: isPrivate ? "local" : agent,
+      prompt: sys + "\n\nBisheriger Verlauf (inklusive Werkzeug-Ergebnisse):\n\n" + transcript +
+        "\n\nAntworte jetzt als ASSISTENT auf die letzte Nachricht.",
+      context: "",
+      isPrivate,
+      sourcePath: "",
+    });
+    if (isPrivate && r.agent !== "local") throw new PrivateOfflineBlockedError("Unerwarteter Anbieter in der Router-Antwort.");
+    ref.provider = r.provider;
+    ref.model = r.model;
+    return { message: { role: "assistant", content: r.result }, content: r.result };
+  }
+
+  private async runSidebarChatWithVaultTools(prompt: string, useContext: boolean, forcePrivate: boolean, noteHint?: { path: string; content: string }): Promise<{
+    result: string; provider: string; model: string; via: "router" | "direct" | "local-npu";
+    isPrivate: boolean; durationMs: number; sourcePath: string;
+    proposals?: WriteProposal[]; reads?: string[]; toolStatus?: string;
+  }> {
+    const started = Date.now();
+    const source = useContext ? await this.captureSource() : { file: null, selection: "", content: "" };
+    let note = source.file ? { path: source.file.path, content: source.selection || source.content } : null;
+    if (useContext && !note) {
+      const n = await this.getSidebarNote();
+      if (n) note = { path: n.file.path, content: n.content };
+    }
+    let isPrivate = forcePrivate ||
+      containsPrivateMarker(prompt) ||
+      (note ? containsPrivateMarker(note.content) || this.allTextPrivate(note.content, note.path) : false) ||
+      isPrivateRequest({
+        offlineMode: this.settings.privateOfflineMode,
+        forcePrivate,
+        prompt,
+        notePath: note?.path,
+        noteContent: note?.content,
+      });
+    if (!isPrivate && noteHint && this.allTextPrivate(noteHint.content, noteHint.path)) isPrivate = true;
+    const context = note ? note.content : "";
+    const sourcePath = note?.path ?? "";
+    const npuCfg = this.localNpuConfig();
+    const target = this.settings.defaultAgent;
+    const mode = this.settings.executionMode;
+
+    type Route = "local-npu" | "router-local" | "router" | "direct";
+    const routes: Route[] = [];
+    if (isPrivate) {
+      const plan = planPrivateRoute({ npuEnabled: this.settings.localNpuEnabled, executionMode: mode, isMobile: Platform.isMobile });
+      if (plan === "blocked") throw new PrivateOfflineBlockedError();
+      routes.push(plan);
+    } else if (shouldRouteToLocalNpu(npuCfg, false, target, mode, false)) {
+      routes.push("local-npu");
+    } else if (mode === "direct") {
+      routes.push("direct");
+    } else {
+      routes.push("router");
+      if (mode === "auto") {
+        if (shouldRouteToLocalNpu(npuCfg, false, target, mode, true)) routes.push("local-npu");
+        routes.push("direct");
+      }
+    }
+
+    let lastError: unknown = null;
+    for (const route of routes) {
+      // Strikte #privat-Regel: private Anfragen laufen nur über lokale Wege, niemals über Cloud-APIs.
+      if (!isRouteAllowedForVaultTools(route, isPrivate)) continue;
+      const npuRef = { model: "" };
+      const directRef = { provider: "", model: "" };
+      const routerRef = { provider: "", model: "" };
+      const directTarget = target === "free-auto" || isFreeProviderId(target) ? target : "free-auto";
+      try {
+        const loop = await runVaultToolLoop({
+          host: this.vaultToolHost(),
+          systemPrompt: SYSTEM_PROMPT,
+          prompt,
+          context,
+          allowPrivate: isPrivate,
+          nativeTools: route === "local-npu" || route === "direct",
+          onProgress: text => { this.vaultToolStatus = text; this.vaultToolProgress?.(text); },
+          chat: async req => {
+            if (route === "local-npu") return await this.npuToolChat(req, npuRef);
+            if (route === "direct") {
+              if (isPrivate) throw new PrivateBlockedError();
+              return await this.directToolChat(directTarget, req, directRef);
+            }
+            return await this.routerToolChat(req, target, isPrivate || route === "router-local", routerRef);
+          },
+        });
+        const via = route === "local-npu" ? "local-npu" : route === "direct" ? "direct" : "router";
+        const provider = route === "local-npu" ? "local-npu" : route === "direct" ? directRef.provider : (routerRef.provider || (isPrivate ? "local" : target));
+        const model = route === "local-npu" ? npuRef.model : route === "direct" ? directRef.model : routerRef.model;
+        for (const p of loop.proposals) this.vaultProposals.push(p);
+        const status = progressText({ reads: loop.reads, proposals: loop.proposals });
+        this.vaultToolStatus = status;
+        return {
+          result: loop.result, provider, model, via, isPrivate: isPrivate || route === "router-local",
+          durationMs: Date.now() - started, sourcePath,
+          proposals: loop.proposals, reads: loop.reads, toolStatus: status,
+        };
+      } catch (e) {
+        lastError = e;
+        if (isPrivate) throw e instanceof PrivateOfflineBlockedError ? e : new PrivateOfflineBlockedError(message(e));
+        if (routes.indexOf(route) === routes.length - 1) throw e;
+        // Nicht privat: nächste Route nur, wenn der PC-Router nicht erreichbar war.
+        if (!(e instanceof RouterUnreachableError)) throw e;
+      }
+    }
+    if (isPrivate) throw new PrivateOfflineBlockedError(lastError ? message(lastError) : "");
+    throw lastError instanceof Error ? lastError : new Error("Keine Route für Vault-Tools verfügbar.");
+  }
+
+  /** Schreibt einen Vorschlag NUR nach ausdrücklicher Bestätigung (✅ Übernehmen). */
+  async applyVaultProposal(id: string): Promise<void> {
+    const p = this.vaultProposals.find(x => x.id === id);
+    if (!p) throw new Error("Vorschlag nicht gefunden.");
+    const path = normalizeNotePath(p.path);
+    const existing = this.app.vault.getAbstractFileByPath(path);
+    const exists = existing instanceof TFile;
+    const current = exists ? await this.app.vault.read(existing as TFile) : null;
+    const plan = planApprovedWrite(p, { exists, current });
+    if (plan.kind === "create") {
+      const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+      if (folder) await this.ensureVaultFolders(folder);
+      if (this.app.vault.getAbstractFileByPath(path) || (await this.app.vault.adapter.exists(path))) {
+        throw new Error("Die Notiz " + path + " existiert inzwischen bereits. Nichts geschrieben.");
+      }
+      await this.app.vault.create(path, plan.content);
+    } else {
+      await this.app.vault.modify(existing as TFile, plan.content);
+    }
+    p.status = "applied";
+    new Notice("KI-Zentrale: " + WRITE_ACTION_BADGE[p.action] + " übernommen – " + path);
+  }
+
+  discardVaultProposal(id: string): void {
+    const p = this.vaultProposals.find(x => x.id === id);
+    if (p && p.status === "pending") p.status = "discarded";
+  }
+
+  private async ensureVaultFolders(folder: string): Promise<void> {
+    let current = "";
+    for (const part of folder.split("/").filter(Boolean)) {
+      if (part === "." || part === "..") throw new Error("Ungültiger Ordner.");
+      current = current ? current + "/" + part : part;
+      if (this.app.vault.getAbstractFileByPath(current)) continue;
+      try { await this.app.vault.createFolder(current); } catch (e) {
+        if (!this.app.vault.getAbstractFileByPath(current)) throw e;
+      }
+    }
+  }
+
   async togglePrivateOfflineMode(next?: boolean): Promise<boolean> {
     const value = typeof next === "boolean" ? next : !this.settings.privateOfflineMode;
     this.settings.privateOfflineMode = value;
@@ -816,6 +1130,34 @@ export default class KIZentralePlugin extends Plugin {
     return this.app.vault.getMarkdownFiles().map(f => ({ path: f.path, basename: f.basename, mtime: f.stat?.mtime ?? 0 }));
   }
 
+  async runLocalSkillFromCommand(skillId: LocalSkillId): Promise<void> {
+    await this.activateSidebarView(true);
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0];
+    if (leaf?.view instanceof KIZentraleSidebarView) {
+      await leaf.view.runLocalSkill(skillId);
+    }
+  }
+
+  async runLocalSkill(skillId: LocalSkillId) {
+    const skill = getLocalSkill(skillId);
+    const route = selectLocalSkillRoute({
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (route === "blocked") {
+      throw new PrivateOfflineBlockedError("Lokale NPU-Skills benötigen die aktive lokale S25-NPU (MobiInfer).");
+    }
+    let activeNote: { path: string; content: string } | undefined;
+    if (skill.needsActiveNote) {
+      const n = await this.getSidebarNote();
+      if (!n) throw new Error("Bitte zuerst eine Notiz öffnen, bevor „" + skill.label + "“ gestartet wird.");
+      activeNote = { path: n.file.path, content: n.content };
+    }
+    const prompt = buildLocalSkillPrompt(skillId, { activeNotePath: activeNote?.path });
+    return await this.runSidebarChatWithVaultTools(prompt, skill.needsActiveNote, true, activeNote);
+  }
+
   async runSidebarActionFromCommand(kind: "graph" | "next"): Promise<void> {
     await this.activateSidebarView(true);
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)) {
@@ -839,6 +1181,8 @@ export default class KIZentralePlugin extends Plugin {
     sourcePath: string;
     originalContent: string;
     noteTitle: string;
+    proposals?: WriteProposal[];
+    toolStatus?: string;
   }> {
     const noteInfo = await this.getSidebarNote();
     if (!noteInfo) throw new Error("Keine aktive Markdown-Notiz gefunden. Bitte zuerst eine Notiz öffnen.");
@@ -1054,6 +1398,9 @@ class KIZentraleSidebarView extends ItemView {
   private actionBtnEls: HTMLButtonElement[] = [];
   private noteLabelEl: HTMLElement | null = null;
   private fileWatchRegistered = false;
+  private vaultBtnEl: HTMLButtonElement | null = null;
+  private vaultHintEl: HTMLElement | null = null;
+  private toolStatusEl: HTMLElement | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: KIZentralePlugin) {
     super(leaf);
@@ -1095,6 +1442,17 @@ class KIZentraleSidebarView extends ItemView {
       this.privateBtnEl.toggleClass("is-on", priv);
       this.privateBtnEl.setAttr("aria-pressed", priv ? "true" : "false");
       this.privateBtnEl.setText(priv ? "🔒 #privat (nur NPU): AN" : "🔒 #privat (nur NPU)");
+    }
+    const vt = this.plugin.settings.vaultToolsEnabled;
+    if (this.vaultBtnEl) {
+      this.vaultBtnEl.toggleClass("is-on", vt);
+      this.vaultBtnEl.setAttr("aria-pressed", vt ? "true" : "false");
+      this.vaultBtnEl.setText(vt ? "🧰 Vault-Tools (Lesen & Schreiben): AN" : "🧰 Vault-Tools (Lesen & Schreiben): AUS");
+    }
+    if (this.vaultHintEl) {
+      this.vaultHintEl.setText(vt
+        ? "Die KI darf Notizen auflisten, suchen und lesen (max. 4 Werkzeug-Runden). Änderungen erscheinen als Vorschau und werden erst nach ✅ Übernehmen geschrieben."
+        : "Vault-Tools aus: Die KI arbeitet nur mit dem mitgegebenen Notiz-Kontext.");
     }
     if (this.privateHintEl) {
       this.privateHintEl.setText(priv
@@ -1152,13 +1510,13 @@ class KIZentraleSidebarView extends ItemView {
     this.pillEl = card.createDiv({ cls: "ki-zentrale-pill" });
 
     const actions = card.createDiv({ cls: "ki-zentrale-npu-actions" });
-    const testBtn = actions.createEl("button", { text: "NPU testen", attr: { type: "button" } });
+    const testBtn = actions.createEl("button", { text: "⚡ NPU testen", attr: { type: "button" } });
     testBtn.addEventListener("click", async () => {
       testBtn.disabled = true;
       this.setStatus("Prüfe " + this.plugin.settings.localNpuUrl + "/models …", "idle");
       try {
         const st = await this.plugin.checkLocalNpuStatus(false);
-        this.setStatus((st.ok ? "✓ " : "✗ ") + st.message, st.ok ? "ok" : "err");
+        this.setStatus(formatLocalNpuStatusBadge(st), st.ok ? "ok" : "err");
       } finally {
         testBtn.disabled = false;
       }
@@ -1230,12 +1588,37 @@ class KIZentraleSidebarView extends ItemView {
     this.privateBtnEl = privBtn;
     this.privateHintEl = smart.createDiv({ cls: "ki-zentrale-smart-hint" });
 
+    // v1.5.0: 🧰 Vault-Tools (Lesen & Schreiben)
+    const vaultBtn = smart.createEl("button", {
+      cls: "ki-zentrale-vault-btn",
+      attr: { type: "button", "aria-pressed": "true" },
+    });
+    vaultBtn.addEventListener("click", () => { void this.plugin.toggleVaultTools(); });
+    this.vaultBtnEl = vaultBtn;
+    this.vaultHintEl = smart.createDiv({ cls: "ki-zentrale-smart-hint" });
+
     const smartRow = smart.createDiv({ cls: "ki-zentrale-smart-actions" });
     const graphBtn = smartRow.createEl("button", { text: "✨ Für Graph aufbereiten", attr: { type: "button" } });
     graphBtn.addEventListener("click", () => { void this.runAction("graph"); });
     const nextBtn = smartRow.createEl("button", { text: "🎯 Nächste Schritte", attr: { type: "button" } });
     nextBtn.addEventListener("click", () => { void this.runAction("next"); });
-    this.actionBtnEls = [graphBtn, nextBtn];
+
+    // v1.6.0: ⚡ Lokale NPU-Skills (Vault-Tools + lokale NPU, #privat-sicher)
+    smart.createDiv({ cls: "ki-zentrale-skills-title", text: "⚡ Lokale NPU-Skills" });
+    const skillsRow = smart.createDiv({ cls: "ki-zentrale-skills-actions" });
+    const skillBtns: HTMLButtonElement[] = [];
+    for (const sk of LOCAL_NPU_SKILLS) {
+      const b = skillsRow.createEl("button", {
+        text: sk.label,
+        attr: { type: "button", title: sk.description },
+      });
+      b.addEventListener("click", () => { void this.runLocalSkill(sk.id); });
+      skillBtns.push(b);
+    }
+    this.actionBtnEls = [graphBtn, nextBtn, ...skillBtns];
+
+    this.toolStatusEl = root.createDiv({ cls: "ki-zentrale-tool-status" });
+    this.toolStatusEl.style.display = "none";
 
     this.resultHostEl = root.createDiv();
 
@@ -1278,6 +1661,7 @@ class KIZentraleSidebarView extends ItemView {
       const res = await this.plugin.runNoteAction(kind);
       this.setStatus("", "idle");
       this.renderActionResult(res);
+      this.renderVaultToolOutcome(res.proposals ?? [], res.toolStatus ?? "");
     } catch (e) {
       const errText = message(e);
       this.setStatus("✗ " + errText, "err");
@@ -1362,6 +1746,59 @@ class KIZentraleSidebarView extends ItemView {
     });
   }
 
+  async runLocalSkill(skillId: LocalSkillId): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    const skill = getLocalSkill(skillId);
+    this.busy = true;
+    this.setActionsDisabled(true);
+    this.resultHostEl.empty();
+    this.setStatus(skill.label + " läuft lokal …", "idle");
+    this.setToolStatus("🧰 Vault-Tools aktiv …");
+    this.plugin.vaultToolProgress = text => this.setToolStatus(text || "🧰 Vault-Tools arbeiten …");
+    try {
+      const res = await this.plugin.runLocalSkill(skillId);
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: skill.label + " · " + (res.via === "local-npu" ? "⚡ S25 NPU" : res.provider) +
+          (res.model ? " · " + res.model : "") +
+          " · " + sec + " s · 🔒 lokal",
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(skill.label, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+      this.renderVaultToolOutcome(res.proposals ?? [], res.toolStatus ?? "");
+      this.setStatus("✓ " + skill.label + " fertig (" + sec + " s)", "ok");
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.plugin.vaultToolProgress = null;
+      this.busy = false;
+      this.setActionsDisabled(false);
+    }
+  }
+
   private async handleSend(): Promise<void> {
     if (this.busy || !this.promptEl || !this.resultHostEl) return;
     const prompt = this.promptEl.value.trim();
@@ -1376,6 +1813,8 @@ class KIZentraleSidebarView extends ItemView {
       this.sendBtnEl.setText(this.plugin.settings.localNpuEnabled ? "⚡ NPU denkt …" : "Sende …");
     }
     this.resultHostEl.empty();
+    this.setToolStatus(this.plugin.settings.vaultToolsEnabled ? "🧰 Vault-Tools aktiv …" : "");
+    this.plugin.vaultToolProgress = text => this.setToolStatus(text || "🧰 Vault-Tools arbeiten …");
     try {
       const res = await this.plugin.runSidebarChat(prompt, this.useContext, this.forcePrivate);
       const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
@@ -1408,17 +1847,71 @@ class KIZentraleSidebarView extends ItemView {
           new Notice("Kopieren fehlgeschlagen.");
         }
       });
+      this.renderVaultToolOutcome(res.proposals ?? [], res.toolStatus ?? "");
     } catch (e) {
       const errText = message(e);
       this.setStatus("✗ " + errText, "err");
       new Notice("KI-Zentrale: " + errText, 10000);
     } finally {
+      this.plugin.vaultToolProgress = null;
       this.busy = false;
       if (this.sendBtnEl) {
         this.sendBtnEl.disabled = false;
         this.sendBtnEl.setText("Senden");
       }
     }
+  }
+
+  private setToolStatus(text: string): void {
+    if (!this.toolStatusEl) return;
+    this.toolStatusEl.style.display = text ? "block" : "none";
+    this.toolStatusEl.setText(text);
+  }
+
+  /** v1.5.0: Statuszeile gelesener Notizen + Vorschaukarten für Schreib-Vorschläge. */
+  private renderVaultToolOutcome(proposals: WriteProposal[], status: string): void {
+    this.setToolStatus(status);
+    if (!this.resultHostEl) return;
+    for (const p of proposals) this.renderProposalCard(this.resultHostEl, p);
+  }
+
+  private renderProposalCard(host: HTMLElement, p: WriteProposal): void {
+    const card = host.createDiv({ cls: "ki-zentrale-proposal" });
+    const head = card.createDiv({ cls: "ki-zentrale-proposal-head" });
+    head.createSpan({ cls: "ki-zentrale-proposal-badge is-" + p.action.replace("_note", ""), text: WRITE_ACTION_BADGE[p.action] });
+    head.createSpan({ cls: "ki-zentrale-proposal-path", text: p.path });
+    if (p.isPrivate) head.createSpan({ cls: "ki-zentrale-proposal-private", text: "🔒 #privat" });
+    const preview = p.content.length > 4000 ? p.content.slice(0, 4000) + "\n[… gekürzt, " + p.content.length + " Zeichen insgesamt]" : p.content;
+    card.createEl("pre", { cls: "ki-zentrale-proposal-content", text: preview });
+    const state = card.createDiv({ cls: "ki-zentrale-proposal-state" });
+    const row = card.createDiv({ cls: "ki-zentrale-proposal-actions" });
+    const applyBtn = row.createEl("button", { cls: "mod-cta", text: "✅ Übernehmen", attr: { type: "button" } });
+    const discardBtn = row.createEl("button", { text: "❌ Verwerfen", attr: { type: "button" } });
+    const finish = (text: string, cls: string) => {
+      applyBtn.disabled = true;
+      discardBtn.disabled = true;
+      state.setText(text);
+      card.addClass(cls);
+    };
+    if (p.status === "applied") finish("✓ Übernommen", "is-applied");
+    if (p.status === "discarded") finish("Verworfen", "is-discarded");
+    applyBtn.addEventListener("click", async () => {
+      applyBtn.disabled = true;
+      discardBtn.disabled = true;
+      try {
+        await this.plugin.applyVaultProposal(p.id);
+        finish("✓ Übernommen", "is-applied");
+      } catch (e) {
+        applyBtn.disabled = false;
+        discardBtn.disabled = false;
+        state.setText("✗ " + message(e));
+        new Notice("KI-Zentrale: " + message(e), 10000);
+      }
+    });
+    discardBtn.addEventListener("click", () => {
+      this.plugin.discardVaultProposal(p.id);
+      finish("Verworfen – nichts geschrieben", "is-discarded");
+    });
   }
 }
 
@@ -1577,6 +2070,15 @@ class KISettingTab extends PluginSettingTab {
 
     this.renderLocalNpuSection(containerEl);
 
+    new Setting(containerEl)
+      .setName("🧰 Vault-Tools (Lesen & Schreiben)")
+      .setDesc("Die KI darf im rechten Reiter Notizen auflisten, suchen und lesen (max. 4 Werkzeug-Runden). Neue, bearbeitete oder angehängte Notizen werden nur als Vorschau vorgeschlagen und erst nach ✅ Übernehmen geschrieben. Bei #privat laufen die Werkzeuge ausschließlich lokal (S25-NPU / PC-Ollama).")
+      .addToggle(t => t.setValue(this.plugin.settings.vaultToolsEnabled).onChange(async v => {
+        this.plugin.settings.vaultToolsEnabled = v;
+        await this.plugin.saveSettings();
+        this.plugin.refreshSidebarViews();
+      }));
+
     new Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
 
     new Setting(containerEl)
@@ -1648,7 +2150,7 @@ class KISettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Lokaler NPU-Server URL")
-      .setDesc("Standard: http://127.0.0.1:8080/v1. HTTP ist nur für 127.0.0.1 / localhost erlaubt; externe Server erfordern HTTPS.")
+      .setDesc("Standard auf dem Handy: http://127.0.0.1:8080/v1 · am PC über Tailscale: http://<handy-tailscale-ip>:8080/v1. HTTP ist für Loopback, Tailscale (100.64.0.0/10, *.ts.net) und privates LAN erlaubt; öffentliche Server erfordern HTTPS.")
       .addText(t => t.setPlaceholder(DEFAULT_LOCAL_NPU_URL).setValue(this.plugin.settings.localNpuUrl)
         .onChange(async v => {
           try {
