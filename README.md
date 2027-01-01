@@ -1,32 +1,72 @@
 # Obsidian KI-Zentrale
 
-**Deutsch** · Plugin für Obsidian (Desktop und Mobile), das Notizen mit kostenlosen Cloud-KI-APIs, einem lokalen PC-Router und der lokalen NPU eines Android-Smartphones (auch per Tailscale) verbindet – inklusive sicherer Vault-Tools und lokaler NPU-Skills.
+**Deutsch** · Plugin für Obsidian (Desktop und Mobile, `isDesktopOnly: false`), das Notizen mit **45 kostenlosen Cloud-KI-APIs** (`usefree.space`), einem **lokalen PC-Router** und der **lokalen S25-Hexagon-NPU** (MobiInfer, lokal oder über Tailscale) verbindet – inklusive **`#privat`-Offline-Schutz**, **Vault-Tools mit Freigabe-Karten**, **Resojot-Skill-Integration**, **eigenen dynamischen NPU-Skills**, **Wochenrückblick** und **Graph-Waisen-Radar**.
 
-**English** · An Obsidian plugin (desktop and mobile) that connects your notes to free cloud AI APIs, a local PC router, and the on-device NPU of an Android phone (including over Tailscale) – with safe Vault Tools and local NPU skills.
+**English** · An Obsidian plugin (desktop and mobile) connecting your notes to 45 free cloud AI APIs (`usefree.space`), a local PC router, and an on-device S25 Hexagon NPU (MobiInfer / Tailscale) – with a strict `#privat` offline guard, approval-gated Vault Tools, Resojot skill actions, custom Markdown NPU skills, local weekly review, and a read-only graph orphan radar.
 
-## Funktionen / Features
+---
 
-- **Rechter Reiter / Right sidebar:** Ein Seitenpanel mit Direkt-Chat, Notiz-Kontext, S25-NPU-Schalter, Live-Statuscheck, Vault-Tools und Schnell-Aktionen. / A side panel with direct chat, note context, the S25 NPU switch, live health check, Vault Tools and quick actions.
-- **🧰 Vault-Tools (v1.5.0):** Automatisches Lesen und Suchen (`list_notes`, `search_notes`, `read_note`, max. 4 Runden) mit Statuszeile. Schreibzugriffe (`create_note`, `update_note`, `append_note`) erfolgen niemals still im Hintergrund, sondern immer über eine Vorschau-Karte mit **✅ Übernehmen / ❌ Verwerfen** (mit Konfliktprüfung). Sensible Pfade (`.obsidian/`, `.git/`, `.env`, Schlüssel-/Backup-Dateien) sind gesperrt. / Automatic read/search tools with a live status bar; write tools always show a preview approval card before changing any note.
-- **⚡ Live-NPU-Check & Tailscale-Support (v1.6.0):** Button **⚡ NPU testen** und Befehl `S25 NPU-Verbindung testen` prüfen `<localNpuUrl>/models` mit 4s-Timeout (`🟢 NPU bereit: <Modell>` oder freundlicher Offline-Hinweis). HTTP ist für Loopback (`127.0.0.1`, `localhost`), Tailscale (`100.64.0.0/10`, `*.ts.net`) und privates LAN erlaubt; externe Server erfordern weiterhin zwingend HTTPS. / Live `/models` health check with 4s timeout, friendly offline hints, and safe HTTP support for loopback, Tailscale, and private LAN while enforcing HTTPS for public hosts.
-- **⚡ Lokale NPU-Skills (v1.6.0):** Drei vorgefertigte, `#privat`-sichere Workflows direkt im rechten Reiter und in der Befehlspalette:
-  - **📋 Tages-Briefing (Lokal):** Liest `Start.md` und offene `- [ ]`-Aufgaben rein lesend zu einem priorisierten Tages-Briefing.
-  - **📥 Notizen-Triage (Lokal):** Prüft Inbox- und aktuelle Notizen und schlägt Frontmatter, Tags und `[[Wikilinks]]` per Freigabe-Karte vor.
-  - **💬 Themen-Chat-Update (Lokal):** Ordnet die aktive Notiz dem passenden Themen-Chat unter `Chats/` zu (`1 Thema = 1 Chat`) und schlägt einen kurzen Anhang vor.
-- **45 kostenlose APIs / 45 free APIs:** Direkter Zugriff auf OpenAI-kompatible Gratis-Anbieter aus dem [usefree.space](https://usefree.space)-Katalog, ohne PC-Router. Schlüssel werden nur lokal in den Plugin-Daten gespeichert.
-- **🔒 `#privat` Offline-Modus / strict offline mode:** Private Anfragen (`#privat`, `80_Private/`, Ordner mit `privat*`) gehen ausschließlich an die lokale NPU bzw. an lokales Ollama über den PC-Router, niemals an eine Cloud-API.
-- **✨ Für Graph aufbereiten & 🎯 Nächste Schritte:** Ergänzt Frontmatter und echte `[[Wikilinks]]` (mit Vorschau) bzw. extrahiert Zusammenfassung und nächste Schritte.
-- **PC-Router (optional):** `router/` enthält einen kleinen lokalen Server (Port 4310) und eine MCP-Brücke für Aufträge aus dem Vault.
+## Funktionsübersicht (v1.8.0)
 
-## Installation mit BRAT / Install with BRAT
+### 1. Rechter Reiter & KI-Routing
+- **45 kostenlose KI-APIs (`usefree.space`):** Eingebetteter Anbieter-Katalog (z. B. Groq, Gemini, Cerebras, OpenRouter, Mistral, GitHub Models u. v. m.) mit Live-Sync für öffentliche Modell-Listen. API-Keys bleiben ausschließlich lokal in `data.json` auf dem jeweiligen Gerät.
+- **Lokale S25-Hexagon-NPU (MobiInfer & Tailscale):** Direktverbindung zu einer lokalen OpenAI-kompatiblen NPU-API (`http://127.0.0.1:8080/v1` auf dem Smartphone oder per Tailscale/LAN vom PC). Inklusive **⚡ NPU testen** Live-Statuscheck (`/v1/models`).
+- **Ausführungsmodi:** `auto` (PC-Router zuerst, sonst Direkt-API), `router` (nur PC-Router) und `direct` (ohne PC – ideal für Obsidian Mobile).
 
-1. Installiere und aktiviere das Community-Plugin **BRAT** (Beta Reviewers Auto-update Tester).
-2. Öffne **BRAT-Einstellungen → Add Beta plugin** und trage `RauschFrequenz/obsidian-ki-zentrale` ein.
-3. Aktiviere **KI-Zentrale** unter **Einstellungen → Community-Plugins**.
+### 2. Datenschutz & `#privat`-Offline-Schutz
+- **Strikt lokal für `#privat`:** Notizen mit `#privat` im Inhalt, im Frontmatter oder im Pfad sowie der globale Schalter **🔒 `#privat` (nur NPU)** werden **niemals** an Cloud-APIs gesendet.
+- Ist keine lokale NPU bzw. kein lokaler PC-Router erreichbar, wird die Anfrage aktiv blockiert (`PrivateOfflineBlockedError`), statt still auf eine Cloud-API auszuweichen.
 
-### Manuelle Installation / Manual installation
+### 3. 🧰 Vault-Tools mit Freigabe-Karten (v1.5.0)
+- **Lesend (automatisch, max. 4 Runden):** `list_notes`, `search_notes`, `read_note` mit Live-Statuszeile im rechten Reiter.
+- **Schreibend (immer mit Bestätigung):** `create_note`, `update_note`, `append_note` schreiben **niemals** still im Hintergrund. Jede Änderung erscheint als Vorschau-Karte mit **✅ Übernehmen / ❌ Verwerfen** inklusive Konfliktprüfung.
+- **Gesperrte Pfade:** `.obsidian/`, `.git/`, `.env`, Schlüssel-, Secret- und Backup-Dateien sind für Vault-Tools hart gesperrt.
 
-Lade `main.js`, `manifest.json` und `styles.css` aus dem [Release 1.6.0](https://github.com/RauschFrequenz/obsidian-ki-zentrale/releases/tag/1.6.0) herunter und lege sie in `<Vault>/.obsidian/plugins/ki-zentrale/` ab.
+### 4. ⚡ Eingebaute lokale NPU-Skills (v1.6.0 & v1.8.0)
+Alle lokalen NPU-Skills laufen strikt lokal (S25-NPU oder lokaler PC-Router):
+- **📋 Tages-Briefing (Lokal):** Liest `Start.md` und offene Aufgaben (`- [ ]`) rein lesend.
+- **📥 Notizen-Triage (Lokal):** Prüft Inbox-Notizen und schlägt Frontmatter, Tags und `[[Wikilinks]]` per Freigabe-Karte vor.
+- **💬 Themen-Chat-Update (Lokal):** Ordnet die aktive Notiz nach der Regel *1 Thema = 1 Chat* dem passenden Thread unter `Chats/` zu (Freigabe-Karte).
+- **🗓️ Wochenrückblick (Lokal, neu in v1.8.0):** Liest die letzten 7 Tage aus `Tagesnotizen/` (konfigurierbar) rein lesend und erstellt einen strukturierten Rückblick in 4 Abschnitten (*Erfolge & Ergebnisse*, *Entscheidungen*, *Lernfortschritt*, *Offene Punkte für nächste Woche*) – zum Speichern als neue Notiz oder Kopieren (überschreibt niemals bestehende Notizen).
+- **🕸️ Graph-Waisen-Radar (Lokal, neu in v1.8.0):** Analysiert den `[[Wikilink]]`-Graphen des Vaults, erkennt isolierte Waisen-Notizen (0 eingehende & 0 ausgehende Links; Vorlagen-, Archiv- und Systemordner werden ausgeschlossen) und erzeugt rein lesend konkrete `[[Wikilink]]`-Verbindungsvorschläge zu bestehenden Hub-Notizen.
+
+### 5. 🧩 Eigene dynamische NPU-Skills (neu in v1.8.0)
+- Konfigurierbarer Ordner (Standard: `Vorlagen/NPU-Skills`).
+- Jede `.md`-Datei im Ordner wird mit optionalem YAML-Frontmatter geparst und erscheint direkt im rechten Reiter (mit **↻**-Aktualisieren-Button):
+
+```markdown
+---
+title: Meeting-Zusammenfassung
+icon: 📝
+description: Extrahiert Entscheidungen und offene Punkte aus der aktiven Notiz
+localOnly: true
+mode: readonly
+---
+Fasse die Notiz „{{active_title}}“ ({{date}}) kompakt zusammen und liste alle offenen Punkte auf:
+
+{{active_note}}
+```
+
+- **Unterstützte Platzhalter:** `{{active_note}}`, `{{active_title}}`, `{{active_path}}`, `{{date}}`.
+- **Sicherheits-Defaults:** `localOnly: true` (niemals Cloud-Fallback) und `mode: readonly` (oder `mode: proposal` für Freigabe-Karten über Vault-Tools).
+
+### 6. 🎙️ Resojot-Skill-Integration (v1.7.0)
+- **🎙️ Resojot-Transkript aufbereiten (Lokal/NPU):** Strukturiert die aktive Transkript-Notiz verlustfrei zum Speichern als neue Notiz oder Kopieren – standardmäßig strikt lokal und `#privat`-geschützt.
+- **📚 Resojot-Begriffe & Status prüfen:** Prüft rein lesend Plugin-Status/Version, erkannte Transkript-Notizen und Fachbegriffsvorschläge (auch auf Obsidian Mobile ohne Obsidian-CLI; kein automatischer Mikrofonstart, kein Löschen).
+
+---
+
+## Installation
+
+### Über BRAT (empfohlen)
+1. Installiere das Community-Plugin **BRAT** in Obsidian.
+2. Wähle **Add Beta plugin** und trage `RauschFrequenz/obsidian-ki-zentrale` ein.
+3. Aktiviere **KI-Zentrale** unter *Einstellungen → Community-Plugins*.
+
+### Manuelle Installation
+Lade `main.js`, `manifest.json` und `styles.css` aus dem aktuellen [GitHub-Release](https://github.com/RauschFrequenz/obsidian-ki-zentrale/releases) herunter und kopiere sie in `<DeinVault>/.obsidian/plugins/ki-zentrale/`.
+
+---
 
 ## Lokale NPU einrichten (Handy & PC per Tailscale)
 
@@ -39,6 +79,8 @@ Lade `main.js`, `manifest.json` und `styles.css` aus dem [Release 1.6.0](https:/
 1. Tailscale auf PC und Smartphone mit demselben Konto anmelden (am Smartphone optional **Always-on-VPN** aktivieren).
 2. In den KI-Zentrale-Einstellungen am PC als **Lokaler NPU-Server URL** die private Tailscale-Adresse deines Handys eintragen, z. B. `http://<your-phone-tailscale-ip>:8080/v1` (wird nur lokal in `data.json` gespeichert, nicht synchronisiert).
 3. **⚡ NPU testen** klicken – das geladene Modell wird automatisch über `/v1/models` erkannt.
+
+HTTP ist für Loopback (`127.0.0.1`, `localhost`), Tailscale (`100.64.0.0/10`, `*.ts.net`) und private LAN-Adressen erlaubt. Externe NPU-Server erfordern HTTPS.
 
 ## PC-Router (optional)
 
@@ -53,18 +95,24 @@ npm start
 
 Der Router lauscht standardmäßig nur auf `127.0.0.1:4310`. Für Zugriff aus dem lokalen Netz ist ein `ROUTER_TOKEN` mit mindestens 24 Zeichen Pflicht.
 
-## Entwicklung / Development
+---
+
+## Entwicklung, Tests & CI
 
 ```bash
-npm install
-npm test     # baut main.js und führt Plugin- und Router-Tests aus
+npm ci
+npm test
 npm run build
 ```
 
-## Datenschutz / Privacy
+- **Test-Suite:** 9 Testmodule mit insgesamt **256 Unit-Tests** (Direct-Routing, lokale NPU & Tailscale-Validierung, NPU-Aktionen, Vault-Tools & Konfliktprüfung, lokale Skills, Resojot-Skill, eigene NPU-Skills, Wochenrückblick, Graph-Waisen-Radar), zusätzlich 7 Router-Tests.
+- **CI:** GitHub Actions (`.github/workflows/ci.yml`) prüft bei jedem Push auf `main` und jedem Pull Request automatisch `npm ci`, `npm test`, `npm run build` sowie das Vorhandensein und die Größe der Release-Artefakte (`main.js`, `manifest.json`, `styles.css`).
 
-API-Schlüssel und gerätespezifische URLs gehören ausschließlich in die lokalen Plugin-Einstellungen (`data.json`) oder in `router/.env`. Diese Dateien sind per `.gitignore` ausgeschlossen.
+---
 
-## Lizenz / License
+## Sicherheit & Architektur
 
-[MIT](LICENSE) © 2027 RauschFrequenz
+- **Keine Telemetrie, kein Tracking:** Alle Anfragen gehen ausschließlich an die von dir konfigurierten Endpunkte (lokale NPU, eigener PC-Router oder explizit gewählter API-Anbieter).
+- **Kein Remote-Code-Loading:** Vollständig gebündeltes CommonJS-Plugin (`esbuild`, `platform: browser`), kompatibel mit Obsidian Desktop und Mobile.
+- **Netzwerkverbindungen:** Das Plugin verbindet sich mit dem konfigurierten PC-Router, der lokalen NPU und den gewählten KI-Anbietern und lädt optional den öffentlichen Anbieter-Katalog von usefree.space. Einige Cloud-Anbieter benötigen ein eigenes Konto und einen API-Schlüssel.
+- **Lizenz:** [MIT](LICENSE)

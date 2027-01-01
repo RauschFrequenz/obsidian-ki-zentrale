@@ -27,6 +27,15 @@ import {
   LOCAL_NPU_SKILLS, LocalSkillId, buildLocalSkillPrompt, getLocalSkill, selectLocalSkillRoute
 } from "./local-skills";
 import {
+  CustomNpuSkill, DEFAULT_CUSTOM_SKILLS_FOLDER, collectCustomSkills, renderCustomSkillPrompt, selectCustomSkillRoute
+} from "./custom-skills";
+import {
+  DEFAULT_DAILY_NOTES_FOLDER, buildWeeklyReviewPrompt, selectWeeklyDailyNotes, selectWeeklyReviewRoute
+} from "./weekly-review";
+import {
+  DEFAULT_EXCLUDED_ORPHAN_FOLDERS, analyzeVaultOrphans, buildOrphanRadarPrompt, formatOrphanRadarSummary, selectOrphanRadarRoute
+} from "./orphan-radar";
+import {
   RESOJOT_SKILL_ACTIONS, ResojotActionId, buildResojotPolishPrompt, classifyTranscriptNote,
   describeResojotStatus, findTranscriptNotes, formatResojotStatusReport, getResojotAction,
   resojotActionsVisible, selectResojotPolishRoute, suggestTerminology,
@@ -75,6 +84,10 @@ interface KISettings {
   resojotIntegrationEnabled: boolean;
   /** v1.7.0: Resojot-Transkripte bevorzugt lokal aufbereiten (#privat-sicher). */
   resojotPreferLocalNpu: boolean;
+  /** v1.8.0: Ordner für eigene dynamische NPU-Skills (.md-Dateien mit optionalem YAML-Frontmatter). */
+  customSkillsFolder: string;
+  /** v1.8.0: Tagesnotizen-Ordner für den lokalen Wochenrückblick (letzte 7 Tage). */
+  dailyNotesFolder: string;
 }
 
 const DEFAULTS: KISettings = {
@@ -97,6 +110,8 @@ const DEFAULTS: KISettings = {
   vaultToolsEnabled: true,
   resojotIntegrationEnabled: true,
   resojotPreferLocalNpu: true,
+  customSkillsFolder: DEFAULT_CUSTOM_SKILLS_FOLDER,
+  dailyNotesFolder: DEFAULT_DAILY_NOTES_FOLDER,
 };
 
 function isExecutionMode(v: unknown): v is ExecutionMode {
@@ -204,6 +219,12 @@ export default class KIZentralePlugin extends Plugin {
       vaultToolsEnabled: typeof saved.vaultToolsEnabled === "boolean" ? saved.vaultToolsEnabled : DEFAULTS.vaultToolsEnabled,
       resojotIntegrationEnabled: typeof saved.resojotIntegrationEnabled === "boolean" ? saved.resojotIntegrationEnabled : DEFAULTS.resojotIntegrationEnabled,
       resojotPreferLocalNpu: typeof saved.resojotPreferLocalNpu === "boolean" ? saved.resojotPreferLocalNpu : DEFAULTS.resojotPreferLocalNpu,
+      customSkillsFolder: typeof saved.customSkillsFolder === "string" && saved.customSkillsFolder.trim()
+        ? saved.customSkillsFolder.trim()
+        : DEFAULTS.customSkillsFolder,
+      dailyNotesFolder: typeof saved.dailyNotesFolder === "string" && saved.dailyNotesFolder.trim()
+        ? saved.dailyNotesFolder.trim()
+        : DEFAULTS.dailyNotesFolder,
     });
     setActiveCatalog(this.settings.catalogCache);
     if (!isAgent(this.settings.defaultAgent)) this.settings.defaultAgent = DEFAULTS.defaultAgent;
@@ -276,6 +297,18 @@ export default class KIZentralePlugin extends Plugin {
         callback: () => { void this.runResojotActionFromCommand(action.id); },
       });
     }
+
+    this.addCommand({
+      id: "weekly-review-local",
+      name: "Lokaler NPU-Skill: 🗓️ Wochenrückblick (letzte 7 Tage)",
+      callback: () => { void this.runWeeklyReviewFromCommand(); },
+    });
+
+    this.addCommand({
+      id: "orphan-radar-local",
+      name: "Lokaler NPU-Skill: 🕸️ Graph-Waisen-Radar (Link-Vorschläge)",
+      callback: () => { void this.runOrphanRadarFromCommand(); },
+    });
 
     this.registerEvent(this.app.workspace.on("file-open", file => {
       if (file instanceof TFile && file.extension === "md") this.lastMarkdownFile = file;
@@ -677,7 +710,7 @@ export default class KIZentralePlugin extends Plugin {
     };
   }
 
-  async runSidebarChat(prompt: string, useContext: boolean, forcePrivate: boolean, noteHint?: { path: string; content: string }): Promise<{
+  async runSidebarChat(prompt: string, useContext: boolean, forcePrivate: boolean, noteHint?: { path: string; content: string }, withoutTools = false): Promise<{
     result: string;
     provider: string;
     model: string;
@@ -689,7 +722,7 @@ export default class KIZentralePlugin extends Plugin {
     reads?: string[];
     toolStatus?: string;
   }> {
-    if (this.settings.vaultToolsEnabled) {
+    if (this.settings.vaultToolsEnabled && !withoutTools) {
       return await this.runSidebarChatWithVaultTools(prompt, useContext, forcePrivate, noteHint);
     }
     const started = Date.now();
@@ -1268,6 +1301,157 @@ export default class KIZentralePlugin extends Plugin {
     return await this.runSidebarChatWithVaultTools(prompt, skill.needsActiveNote, true, activeNote);
   }
 
+  /** v1.8.0: Lädt alle eigenen NPU-Skills (.md) aus dem konfigurierten Ordner (Standard: Vorlagen/NPU-Skills). */
+  async loadCustomSkills(): Promise<CustomNpuSkill[]> {
+    const folder = (this.settings.customSkillsFolder || DEFAULT_CUSTOM_SKILLS_FOLDER)
+      .trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!folder) return [];
+    const prefix = folder.toLowerCase() + "/";
+    const candidates = this.app.vault.getMarkdownFiles().filter(f => f.path.toLowerCase().startsWith(prefix));
+    const files: { path: string; content: string }[] = [];
+    for (const f of candidates) {
+      const content = await this.app.vault.cachedRead(f);
+      files.push({ path: f.path, content });
+    }
+    return collectCustomSkills(files, folder);
+  }
+
+  /** v1.8.0: Führt einen eigenen dynamischen NPU-Skill aus Vorlagen/NPU-Skills/ aus. */
+  async runCustomSkill(selected: CustomNpuSkill) {
+    const skill = (await this.loadCustomSkills()).find(s => s.path === selected.path);
+    if (!skill) throw new Error("Dieser eigene NPU-Skill existiert nicht mehr. Bitte die Skill-Liste aktualisieren.");
+    const active = await this.getSidebarNote();
+    if (skill.needsActiveNote && !active) {
+      throw new Error("Bitte zuerst eine Notiz öffnen, bevor „" + skill.icon + " " + skill.title + "“ gestartet wird.");
+    }
+    const notePrivate = (active ? isPrivateNote(active.file.path, active.content) : false) || isPrivateNote(skill.path, skill.template);
+    const route = selectCustomSkillRoute({
+      skillLocalOnly: skill.localOnly,
+      notePrivate,
+      privateOfflineMode: this.settings.privateOfflineMode,
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (route === "blocked") {
+      throw new PrivateOfflineBlockedError("Dieser eigene NPU-Skill bleibt lokal und benötigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
+    }
+    const prompt = renderCustomSkillPrompt(skill, {
+      activeNote: active?.content,
+      activeTitle: active?.file.basename,
+      activePath: active?.file.path,
+      dateIso: localDate(),
+    });
+    const forceLocal = route === "local";
+    const noteHint = active ? { path: active.file.path, content: active.content } : undefined;
+    if (skill.mode === "proposal") {
+      return await this.runSidebarChatWithVaultTools(prompt, false, forceLocal, noteHint);
+    }
+    return await this.runSidebarChat(prompt, false, forceLocal, noteHint, true);
+  }
+
+  async runWeeklyReviewFromCommand(): Promise<void> {
+    await this.activateSidebarView(true);
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0];
+    if (leaf?.view instanceof KIZentraleSidebarView) {
+      await leaf.view.runWeeklyReview();
+    }
+  }
+
+  /** v1.8.0: 🗓️ Wochenrückblick über die letzten 7 Tage aus Tagesnotizen/ (strikt lokal, rein lesend). */
+  async runWeeklyReview() {
+    const route = selectWeeklyReviewRoute({
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (route === "blocked") {
+      throw new PrivateOfflineBlockedError("Der Wochenrückblick bleibt strikt lokal und benötigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
+    }
+    const folder = (this.settings.dailyNotesFolder || DEFAULT_DAILY_NOTES_FOLDER)
+      .trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const prefix = folder ? folder.toLowerCase() + "/" : "";
+    const today = localDate();
+    const mdFiles = this.app.vault.getMarkdownFiles().filter(f => !prefix || f.path.toLowerCase().startsWith(prefix));
+    const rawFiles: { path: string; content: string }[] = [];
+    for (const f of mdFiles) {
+      // Nur die letzten 7 Tage einlesen, unabhängig von der Größe des Tagesnotiz-Ordners.
+      const candidate = selectWeeklyDailyNotes([{ path: f.path, content: "x" }], { folder, todayIso: today, days: 7 });
+      if (candidate.length === 0) continue;
+      const content = await this.app.vault.cachedRead(f);
+      rawFiles.push({ path: f.path, content });
+    }
+    const dailyNotes = selectWeeklyDailyNotes(rawFiles, { folder, todayIso: today, days: 7 });
+    if (dailyNotes.length === 0) {
+      throw new Error("Keine Tagesnotizen der letzten 7 Tage im Ordner „" + (folder || "Vault") + "“ gefunden (Format YYYY-MM-DD.md).");
+    }
+    const prompt = buildWeeklyReviewPrompt(dailyNotes, { todayIso: today });
+    const res = await this.runSidebarChat(prompt, false, true, undefined, true);
+    return { ...res, result: stripOuterCodeFence(res.result), noteCount: dailyNotes.length };
+  }
+
+  async runOrphanRadarFromCommand(): Promise<void> {
+    await this.activateSidebarView(true);
+    const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)[0];
+    if (leaf?.view instanceof KIZentraleSidebarView) {
+      await leaf.view.runOrphanRadar();
+    }
+  }
+
+  /** v1.8.0: 🕸️ Graph-Waisen-Radar (findet 0-Link-Notizen und erzeugt lokale [[Wikilink]]-Vorschläge, rein lesend). */
+  async runOrphanRadar(): Promise<{
+    result: string;
+    provider: string;
+    model: string;
+    via: "router" | "direct" | "local-npu" | "vault";
+    isPrivate: boolean;
+    durationMs: number;
+    sourcePath: string;
+    orphanCount: number;
+  }> {
+    const started = Date.now();
+    const route = selectOrphanRadarRoute({
+      npuEnabled: this.settings.localNpuEnabled,
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+    });
+    if (route === "blocked") {
+      throw new PrivateOfflineBlockedError("Das Graph-Waisen-Radar bleibt strikt lokal und benötigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
+    }
+    const mdFiles = this.app.vault.getMarkdownFiles();
+    const notes: { path: string; basename: string; content: string }[] = [];
+    for (const f of mdFiles) {
+      const content = await this.app.vault.cachedRead(f);
+      notes.push({ path: f.path, basename: f.basename, content });
+    }
+    const excluded = [...DEFAULT_EXCLUDED_ORPHAN_FOLDERS, this.settings.customSkillsFolder, this.settings.runsFolder, this.app.vault.configDir];
+    const resolved = this.app.metadataCache.resolvedLinks ?? {};
+    const known = new Set(notes.map(n => n.path));
+    const indexedLinks = Object.entries(resolved).flatMap(([source, targets]) =>
+      Object.entries(targets ?? {}).filter(([target, count]) => count > 0 && known.has(source) && known.has(target))
+        .map(([target]) => ({ source, target })));
+    const analysis = analyzeVaultOrphans(notes, { excludedFolders: excluded, indexedLinks });
+    if (analysis.orphans.length === 0) {
+      return {
+        result: formatOrphanRadarSummary(analysis),
+        provider: "vault",
+        model: "",
+        via: "vault",
+        isPrivate: true,
+        durationMs: Date.now() - started,
+        sourcePath: "",
+        orphanCount: 0,
+      };
+    }
+    const prompt = buildOrphanRadarPrompt(analysis);
+    const res = await this.runSidebarChat(prompt, false, true, undefined, true);
+    return {
+      ...res,
+      result: stripOuterCodeFence(res.result),
+      orphanCount: analysis.orphans.length,
+    };
+  }
+
   async runSidebarActionFromCommand(kind: "graph" | "next"): Promise<void> {
     await this.activateSidebarView(true);
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_KI_ZENTRALE)) {
@@ -1506,6 +1690,10 @@ class KIZentraleSidebarView extends ItemView {
   private privateBtnEl: HTMLButtonElement | null = null;
   private privateHintEl: HTMLElement | null = null;
   private actionBtnEls: HTMLButtonElement[] = [];
+  private customSkillsHostEl: HTMLElement | null = null;
+  private loadedCustomSkillsFolder = "";
+  private customSkillsLoadId = 0;
+  private customSkillBtnEls: HTMLButtonElement[] = [];
   private noteLabelEl: HTMLElement | null = null;
   private fileWatchRegistered = false;
   private vaultBtnEl: HTMLButtonElement | null = null;
@@ -1537,6 +1725,9 @@ class KIZentraleSidebarView extends ItemView {
   }
 
   syncState(): void {
+    if (this.customSkillsHostEl && this.loadedCustomSkillsFolder !== this.plugin.settings.customSkillsFolder) {
+      void this.reloadCustomSkills(false);
+    }
     const on = this.plugin.settings.localNpuEnabled;
     if (this.npuCardEl) this.npuCardEl.toggleClass("is-active", on);
     if (this.switchBtnEl) {
@@ -1726,6 +1917,32 @@ class KIZentraleSidebarView extends ItemView {
       skillBtns.push(b);
     }
 
+    const weeklyBtn = skillsRow.createEl("button", {
+      text: "🗓️ Wochenrückblick (Lokal)",
+      attr: { type: "button", title: "Fasst die letzten 7 Tage aus Tagesnotizen/ lokal auf der NPU zusammen (rein lesend)." },
+    });
+    weeklyBtn.addEventListener("click", () => { void this.runWeeklyReview(); });
+    skillBtns.push(weeklyBtn);
+
+    const orphanBtn = skillsRow.createEl("button", {
+      text: "🕸️ Waisen-Radar (Lokal)",
+      attr: { type: "button", title: "Findet isolierte Notizen ohne Links und schlägt passende [[Wikilinks]] vor (rein lesend)." },
+    });
+    orphanBtn.addEventListener("click", () => { void this.runOrphanRadar(); });
+    skillBtns.push(orphanBtn);
+
+    // v1.8.0: 🧩 Eigene dynamische NPU-Skills aus Vorlagen/NPU-Skills/
+    const customHead = smart.createDiv({ cls: "ki-zentrale-custom-skills-head" });
+    customHead.createSpan({ cls: "ki-zentrale-skills-title", text: "🧩 Eigene NPU-Skills" });
+    const reloadSkillsBtn = customHead.createEl("button", {
+      text: "↻",
+      cls: "ki-zentrale-mini-btn",
+      attr: { type: "button", title: "Eigene Skills aus " + this.plugin.settings.customSkillsFolder + " neu laden" },
+    });
+    reloadSkillsBtn.addEventListener("click", () => { void this.reloadCustomSkills(true); });
+    this.customSkillsHostEl = smart.createDiv({ cls: "ki-zentrale-skills-actions" });
+    void this.reloadCustomSkills(false);
+
     // v1.7.0: Resojot-Skill (Vault-Aktionen, auch mobil ohne Obsidian-CLI)
     if (resojotActionsVisible(this.plugin.settings.resojotIntegrationEnabled)) {
       smart.createDiv({ cls: "ki-zentrale-skills-title", text: "🎙️ Resojot-Skill" });
@@ -1772,6 +1989,7 @@ class KIZentraleSidebarView extends ItemView {
 
   private setActionsDisabled(disabled: boolean): void {
     for (const b of this.actionBtnEls) b.disabled = disabled;
+    for (const b of this.customSkillBtnEls) b.disabled = disabled;
     if (this.sendBtnEl) this.sendBtnEl.disabled = disabled;
   }
 
@@ -1871,6 +2089,195 @@ class KIZentraleSidebarView extends ItemView {
     });
   }
 
+
+  async reloadCustomSkills(showNotice: boolean): Promise<void> {
+    const host = this.customSkillsHostEl;
+    if (!host) return;
+    const loadId = ++this.customSkillsLoadId;
+    this.loadedCustomSkillsFolder = this.plugin.settings.customSkillsFolder;
+    try {
+      const skills = await this.plugin.loadCustomSkills();
+      if (loadId !== this.customSkillsLoadId || host !== this.customSkillsHostEl) return;
+      host.empty();
+      this.customSkillBtnEls = [];
+      if (skills.length === 0) {
+        host.createDiv({
+          cls: "ki-zentrale-custom-skills-empty",
+          text: "Lege .md-Vorlagen in „" + this.plugin.settings.customSkillsFolder + "“ an.",
+        });
+      }
+      for (const sk of skills) {
+        const btn = host.createEl("button", {
+          text: sk.icon + " " + sk.title + (sk.localOnly ? " 🔒" : ""),
+          attr: {
+            type: "button",
+            title: sk.description + " (" + sk.mode + (sk.localOnly ? ", nur lokal" : "") + ")",
+          },
+        });
+        btn.disabled = this.busy;
+        btn.addEventListener("click", () => { void this.runCustomSkill(sk); });
+        this.customSkillBtnEls.push(btn);
+      }
+      if (showNotice) new Notice("Eigene NPU-Skills geladen: " + skills.length);
+    } catch (e) {
+      if (loadId !== this.customSkillsLoadId || host !== this.customSkillsHostEl) return;
+      host.empty();
+      this.customSkillBtnEls = [];
+      host.createDiv({
+        cls: "ki-zentrale-custom-skills-empty",
+        text: "Fehler beim Laden eigener Skills: " + message(e),
+      });
+    }
+  }
+
+  async runCustomSkill(skill: CustomNpuSkill): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    this.busy = true;
+    this.setActionsDisabled(true);
+    this.resultHostEl.empty();
+    const label = skill.icon + " " + skill.title;
+    this.setStatus(label + " läuft …", "idle");
+    if (skill.mode === "proposal") {
+      this.setToolStatus("🧰 Vault-Tools aktiv …");
+      this.plugin.vaultToolProgress = text => this.setToolStatus(text || "🧰 Vault-Tools arbeiten …");
+    }
+    try {
+      const res = await this.plugin.runCustomSkill(skill);
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      const via = res.via === "local-npu" ? "⚡ S25 NPU" : res.provider;
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: label + " · " + via + (res.model ? " · " + res.model : "") + " · " + sec + " s" + (res.isPrivate ? " · 🔒 lokal" : ""),
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(label, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+      if ("proposals" in res && Array.isArray(res.proposals)) {
+        this.renderVaultToolOutcome(res.proposals, res.toolStatus ?? "");
+      }
+      this.setStatus("✓ " + label + " fertig (" + sec + " s)", "ok");
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.plugin.vaultToolProgress = null;
+      this.busy = false;
+      this.setActionsDisabled(false);
+    }
+  }
+
+  async runWeeklyReview(): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    this.busy = true;
+    this.setActionsDisabled(true);
+    this.resultHostEl.empty();
+    const label = "🗓️ Wochenrückblick";
+    this.setStatus(label + " läuft lokal …", "idle");
+    try {
+      const res = await this.plugin.runWeeklyReview();
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      const via = res.via === "local-npu" ? "⚡ S25 NPU" : res.provider;
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: label + " (" + res.noteCount + " Tagesnotizen) · " + via + (res.model ? " · " + res.model : "") + " · " + sec + " s · 🔒 lokal",
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(label, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+      this.setStatus("✓ " + label + " fertig (" + sec + " s)", "ok");
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.busy = false;
+      this.setActionsDisabled(false);
+    }
+  }
+
+  async runOrphanRadar(): Promise<void> {
+    if (this.busy || !this.resultHostEl) return;
+    this.busy = true;
+    this.setActionsDisabled(true);
+    this.resultHostEl.empty();
+    const label = "🕸️ Graph-Waisen-Radar";
+    this.setStatus(label + " prüft Vault lokal …", "idle");
+    try {
+      const res = await this.plugin.runOrphanRadar();
+      const box = this.resultHostEl.createDiv({ cls: "ki-zentrale-result" });
+      const sec = (res.durationMs / 1000).toFixed(1);
+      const via = res.via === "local-npu" ? "⚡ S25 NPU" : res.via === "vault" ? "📚 Vault" : res.provider;
+      box.createDiv({
+        cls: "ki-zentrale-result-meta",
+        text: label + " (" + res.orphanCount + " Waisen) · " + via + (res.model ? " · " + res.model : "") + " · " + sec + " s · 🔒 lokal",
+      });
+      box.createDiv({ cls: "ki-zentrale-result-body", text: res.result });
+      const act = box.createDiv({ cls: "ki-zentrale-result-actions" });
+      const saveBtn = act.createEl("button", { text: "Als Notiz speichern", attr: { type: "button" } });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          await this.plugin.saveSidebarResultAsNote(label, res);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      const copyBtn = act.createEl("button", { text: "Kopieren", attr: { type: "button" } });
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.result);
+          new Notice("Antwort in Zwischenablage kopiert.");
+        } catch {
+          new Notice("Kopieren fehlgeschlagen.");
+        }
+      });
+      this.setStatus("✓ " + label + " fertig (" + sec + " s)", "ok");
+    } catch (e) {
+      const errText = message(e);
+      this.setStatus("✗ " + errText, "err");
+      new Notice("KI-Zentrale: " + errText, 10000);
+    } finally {
+      this.busy = false;
+      this.setActionsDisabled(false);
+    }
+  }
 
   async runResojotAction(actionId: ResojotActionId): Promise<void> {
     if (this.busy || !this.resultHostEl) return;
@@ -2274,6 +2681,40 @@ class KISettingTab extends PluginSettingTab {
         this.plugin.settings.resojotPreferLocalNpu = v;
         await this.plugin.saveSettings();
       }));
+
+    new Setting(containerEl)
+      .setName("🧩 Eigene NPU-Skills & Wochenrückblick (v1.8.0)")
+      .setHeading()
+      .setDesc("Konfiguriert den Ordner für eigene Markdown-NPU-Skills sowie den Tagesnotizen-Ordner für den lokalen Wochenrückblick.");
+
+    new Setting(containerEl)
+      .setName("Ordner für eigene NPU-Skills")
+      .setDesc("Standard: Vorlagen/NPU-Skills. Jede .md-Datei (mit optionalem YAML-Frontmatter: title, icon, description, localOnly, mode) erscheint als Button im rechten Reiter.")
+      .addText(t => t.setPlaceholder(DEFAULTS.customSkillsFolder).setValue(this.plugin.settings.customSkillsFolder)
+        .onChange(async v => {
+          try {
+            this.plugin.settings.customSkillsFolder = cleanFolder(v);
+            t.inputEl.removeClass("is-invalid");
+            await this.plugin.saveSettings();
+            this.plugin.refreshSidebarViews();
+          } catch {
+            t.inputEl.addClass("is-invalid");
+          }
+        }));
+
+    new Setting(containerEl)
+      .setName("Tagesnotizen-Ordner (Wochenrückblick)")
+      .setDesc("Standard: Tagesnotizen. Der lokale Wochenrückblick liest die letzten 7 Tage (YYYY-MM-DD.md) rein lesend aus diesem Ordner.")
+      .addText(t => t.setPlaceholder(DEFAULTS.dailyNotesFolder).setValue(this.plugin.settings.dailyNotesFolder)
+        .onChange(async v => {
+          try {
+            this.plugin.settings.dailyNotesFolder = cleanFolder(v);
+            t.inputEl.removeClass("is-invalid");
+            await this.plugin.saveSettings();
+          } catch {
+            t.inputEl.addClass("is-invalid");
+          }
+        }));
 
     new Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
 

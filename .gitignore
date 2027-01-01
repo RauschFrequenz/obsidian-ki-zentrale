@@ -6,3 +6,4 @@ router/node_modules/
 data.json
 *.log
 .DS_Store
+router/.ci-router.test.mjs

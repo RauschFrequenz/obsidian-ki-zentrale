@@ -415,3 +415,26 @@
   font-size: 0.86em;
   font-weight: 600;
 }
+
+
+/* v1.8.0: Eigene dynamische NPU-Skills */
+.ki-zentrale-custom-skills-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ki-zentrale-custom-skills-head .ki-zentrale-skills-title {
+  margin-top: 0;
+}
+.ki-zentrale-mini-btn {
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.ki-zentrale-custom-skills-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}

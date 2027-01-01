@@ -11,7 +11,7 @@ import {
   resojotActionsVisible,
   selectResojotPolishRoute,
   suggestTerminology,
-} from "../resojot-skill";
+} from "../src/resojot-skill";
 
 let failures = 0;
 let passed = 0;
