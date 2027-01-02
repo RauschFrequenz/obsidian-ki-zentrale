@@ -1,9 +1,9 @@
 {
   "id": "ki-zentrale",
   "name": "KI-Zentrale",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "minAppVersion": "1.5.0",
-  "description": "Connects notes to a local S25 NPU (MobiInfer/Tailscale), PC router, or free AI APIs with safe Vault Tools, custom NPU skills, weekly review, orphan radar, and Resojot actions.",
+  "description": "Unified Multi-AI Chat, Live NPU & Chat Dashboard, local S25 NPU (MobiInfer), PC router, free AI APIs, safe Vault Tools, custom NPU skills, and Resojot actions.",
   "author": "RauschFrequenz",
   "authorUrl": "https://github.com/RauschFrequenz",
   "isDesktopOnly": false

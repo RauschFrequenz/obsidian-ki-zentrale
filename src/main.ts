@@ -47,8 +47,17 @@ import {
   runVaultToolLoop,
 } from "./vault-tools";
 import { SYSTEM_PROMPT, ProviderError, freeChatUrl, isProviderConfigured } from "./free-direct";
+import { ActivitySource, ActivityTracker } from "./activity-tracker";
+import {
+  AttachedNoteContext, ChatMessage, ChatTargetId, RouterHealthSnapshot,
+  buildChatMessages, buildRouterPromptFromHistory, callDirectMessages, callLocalNpuMessages,
+  formatChatTranscriptMarkdown, parseRouterHealth, planMultiAiRoute,
+} from "./multi-ai-chat";
+import { MultiAiChatView, VIEW_TYPE_MULTI_AI_CHAT } from "./multi-ai-chat-view";
+import { LiveDashboardView, VIEW_TYPE_LIVE_DASHBOARD } from "./live-dashboard-view";
 
 export const VIEW_TYPE_KI_ZENTRALE = "ki-zentrale-sidebar";
+export { VIEW_TYPE_MULTI_AI_CHAT, VIEW_TYPE_LIVE_DASHBOARD };
 
 export type ExecutionMode = "auto" | "router" | "direct";
 const EXECUTION_MODES: Record<ExecutionMode, string> = {
@@ -198,6 +207,11 @@ export default class KIZentralePlugin extends Plugin {
   /** v1.5.0: Statuszeile der letzten Werkzeug-Nutzung (z. B. "🔍 Gelesen: Start.md"). */
   vaultToolStatus = "";
   vaultToolProgress: ((text: string) => void) | null = null;
+  readonly activity = new ActivityTracker();
+  chatMessages: ChatMessage[] = [];
+  activeChatTarget: ChatTargetId = "auto";
+  lastNpuStatus: LocalNpuStatus | null = null;
+  lastRouterHealth: RouterHealthSnapshot | null = null;
 
   async onload(): Promise<void> {
     const saved = (await this.loadData()) ?? {};
@@ -231,9 +245,19 @@ export default class KIZentralePlugin extends Plugin {
     if (!isExecutionMode(this.settings.executionMode)) this.settings.executionMode = DEFAULTS.executionMode;
 
     this.registerView(VIEW_TYPE_KI_ZENTRALE, leaf => new KIZentraleSidebarView(leaf, this));
+    this.registerView(VIEW_TYPE_MULTI_AI_CHAT, leaf => new MultiAiChatView(leaf, this));
+    this.registerView(VIEW_TYPE_LIVE_DASHBOARD, leaf => new LiveDashboardView(leaf, this));
 
     this.addRibbonIcon("cpu", "KI-Zentrale: Rechter Reiter (S25 NPU)", () => {
       void this.activateSidebarView(true);
+    });
+
+    this.addRibbonIcon("message-square", "KI-Zentrale: Multi-KI Chatfenster öffnen", () => {
+      void this.activateMultiAiChatView(true);
+    });
+
+    this.addRibbonIcon("activity", "KI-Zentrale: Live-Dashboard (NPU & Chat)", () => {
+      void this.activateLiveDashboardView(true);
     });
 
     this.addRibbonIcon("send", "KI-Zentrale: Auftrag senden", () => {
@@ -244,6 +268,18 @@ export default class KIZentralePlugin extends Plugin {
       id: "open-ki-zentrale-sidebar",
       name: "KI-Zentrale (Rechter Reiter) öffnen",
       callback: () => { void this.activateSidebarView(true); },
+    });
+
+    this.addCommand({
+      id: "open-multi-ai-chat",
+      name: "Multi-KI Chatfenster öffnen",
+      callback: () => { void this.activateMultiAiChatView(true); },
+    });
+
+    this.addCommand({
+      id: "open-live-dashboard",
+      name: "📊 Live-Dashboard (NPU & Chat) öffnen",
+      callback: () => { void this.activateLiveDashboardView(true); },
     });
 
     this.addCommand({
@@ -681,10 +717,293 @@ export default class KIZentralePlugin extends Plugin {
 
   async checkLocalNpuStatus(notify = false): Promise<LocalNpuStatus> {
     const st = await testLocalNpu(this.localNpuConfig(), this.httpGet);
+    this.lastNpuStatus = st;
     if (notify) {
       new Notice(formatLocalNpuStatusBadge(st), st.ok ? 6000 : 10000);
     }
     return st;
+  }
+
+  async activateMultiAiChatView(reveal = true): Promise<void> {
+    const { workspace } = this.app;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_MULTI_AI_CHAT)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getLeaf(false);
+      await leaf.setViewState({ type: VIEW_TYPE_MULTI_AI_CHAT, active: reveal });
+    }
+    if (reveal) workspace.revealLeaf(leaf);
+  }
+
+  async activateLiveDashboardView(reveal = true): Promise<void> {
+    const { workspace } = this.app;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_LIVE_DASHBOARD)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getRightLeaf(false) ?? workspace.getLeaf(false);
+      await leaf.setViewState({ type: VIEW_TYPE_LIVE_DASHBOARD, active: reveal });
+    }
+    if (reveal) workspace.revealLeaf(leaf);
+  }
+
+  getDirectConfiguredIds(): string[] {
+    return configuredFreeProviders(this.directConfig()).map(p => p.id);
+  }
+
+  async getActiveChatNote(): Promise<AttachedNoteContext | null> {
+    const note = await this.getSidebarNote();
+    if (!note) return null;
+    return {
+      title: note.file.basename,
+      path: note.file.path,
+      content: note.content,
+    };
+  }
+
+  async probeRouterHealth(): Promise<RouterHealthSnapshot> {
+    const checkedAt = Date.now();
+    if (this.settings.executionMode === "direct") {
+      const snap: RouterHealthSnapshot = {
+        reachable: false, agents: {}, freeAutoConfigured: [], error: "Direktmodus aktiv", checkedAt,
+      };
+      this.lastRouterHealth = snap;
+      return snap;
+    }
+    try {
+      const url = normalizeRouterUrl(this.settings.routerUrl) + "/health";
+      const headers: Record<string, string> = {};
+      if (this.settings.routerToken.trim()) headers.Authorization = "Bearer " + this.settings.routerToken.trim();
+      let timer: number | undefined;
+      try {
+        const req = this.httpGet(url, headers);
+        const timeout = new Promise<never>((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error("Timeout")), 2500);
+        });
+        const res = await Promise.race([req, timeout]);
+        if (res.status < 200 || res.status >= 300) {
+          const snap: RouterHealthSnapshot = {
+            reachable: false, agents: {}, freeAutoConfigured: [], error: "HTTP " + res.status, checkedAt,
+          };
+          this.lastRouterHealth = snap;
+          return snap;
+        }
+        const snap = parseRouterHealth(res.text, checkedAt);
+        this.lastRouterHealth = snap;
+        return snap;
+      } finally {
+        if (timer !== undefined) window.clearTimeout(timer);
+      }
+    } catch (e) {
+      const snap: RouterHealthSnapshot = {
+        reachable: false, agents: {}, freeAutoConfigured: [], error: message(e), checkedAt,
+      };
+      this.lastRouterHealth = snap;
+      return snap;
+    }
+  }
+
+  async probeAllStatuses(): Promise<{ npu: LocalNpuStatus; router: RouterHealthSnapshot; directConfiguredIds: string[] }> {
+    const [npu, router] = await Promise.all([
+      this.checkLocalNpuStatus(false),
+      this.probeRouterHealth(),
+    ]);
+    return { npu, router, directConfiguredIds: this.getDirectConfiguredIds() };
+  }
+
+  private async trackedLocalNpu(
+    prompt: string,
+    context: string,
+    source: ActivitySource,
+    title: string,
+    modelOverride?: string,
+  ): Promise<{ result: string; model: string; url: string }> {
+    const actId = this.activity.start({
+      source,
+      agent: "local-npu",
+      model: modelOverride || this.settings.localNpuModel || undefined,
+      via: "local-npu",
+      title,
+    });
+    try {
+      const got = await callLocalNpu(prompt, context, this.localNpuConfig(), this.httpPost, this.httpGet, modelOverride);
+      this.activity.finish(actId, { agent: "local-npu", model: got.model, via: "local-npu" });
+      return got;
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+
+  private async trackedRouter(
+    req: RunRequest,
+    source: ActivitySource,
+    title: string,
+  ): Promise<RunResponse> {
+    const actId = this.activity.start({
+      source,
+      agent: req.provider ?? req.agent,
+      model: req.model,
+      via: "router",
+      title,
+    });
+    try {
+      const res = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      this.activity.finish(actId, { agent: res.provider || res.agent, model: res.model, via: "router" });
+      return res;
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+
+  async runMultiAiChatTurn(input: {
+    targetId: ChatTargetId;
+    prompt: string;
+    attachActiveNote: boolean;
+  }): Promise<ChatMessage> {
+    const started = Date.now();
+    const activeNote = input.attachActiveNote ? await this.getActiveChatNote() : null;
+    const isPrivate =
+      this.settings.privateOfflineMode ||
+      containsPrivateMarker(input.prompt) ||
+      (activeNote ? this.allTextPrivate(activeNote.content, activeNote.path) : false);
+
+    // Sicherstellen, dass wir aktuellen Status haben (Cache max. 30 s)
+    const now = Date.now();
+    const stale = !this.lastNpuStatus || !this.lastRouterHealth || (now - this.lastRouterHealth.checkedAt > 30000);
+    if (stale) {
+      await this.probeAllStatuses();
+    }
+
+    const plan = planMultiAiRoute(input.targetId, {
+      npuOnline: Boolean(this.lastNpuStatus?.ok),
+      npuEnabled: this.settings.localNpuEnabled,
+      router: this.lastRouterHealth,
+      directConfiguredIds: this.getDirectConfiguredIds(),
+      executionMode: this.settings.executionMode,
+      isMobile: Platform.isMobile,
+      isPrivate,
+    });
+
+    if (plan.route === "unavailable") {
+      return {
+        id: "n-" + Date.now().toString(36),
+        role: "notice",
+        content: plan.notice || "Diese KI ist aktuell nicht konfiguriert.",
+        createdAt: Date.now(),
+        fallbackTarget: plan.fallbackTarget,
+      };
+    }
+
+    // Verlauf ohne die gerade angefügte letzte User-Nachricht (weil prompt separat übergeben wird)
+    const priorHistory = this.chatMessages.length > 0 && this.chatMessages[this.chatMessages.length - 1].role === "user"
+      ? this.chatMessages.slice(0, -1)
+      : this.chatMessages.slice();
+
+    const actId = this.activity.start({
+      source: "multi-ai-chat",
+      agent: plan.route === "local-npu" ? "local-npu" : (plan.routerAgent || plan.directProvider || input.targetId),
+      via: plan.route,
+      title: input.prompt,
+    });
+
+    try {
+      if (plan.route === "local-npu") {
+        const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
+        const got = await callLocalNpuMessages(msgs, this.localNpuConfig(), this.httpPost, this.httpGet);
+        this.activity.finish(actId, { agent: "local-npu", model: got.model, via: "local-npu" });
+        return {
+          id: "a-" + Date.now().toString(36),
+          role: "assistant",
+          content: got.result,
+          createdAt: Date.now(),
+          targetId: input.targetId,
+          provider: "local-npu",
+          model: got.model,
+          via: "local-npu",
+          durationMs: Date.now() - started,
+          isPrivate,
+        };
+      }
+
+      if (plan.route === "direct") {
+        const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
+        const got = await callDirectMessages(plan.directProvider || "free-auto", msgs, this.directConfig(), this.httpPost);
+        this.activity.finish(actId, { agent: got.provider, model: got.model, via: "direct" });
+        return {
+          id: "a-" + Date.now().toString(36),
+          role: "assistant",
+          content: got.result,
+          createdAt: Date.now(),
+          targetId: input.targetId,
+          provider: got.provider,
+          model: got.model,
+          via: "direct",
+          durationMs: Date.now() - started,
+          isPrivate: false,
+        };
+      }
+
+      // Router-Pfad (:4310)
+      const routerAgent = plan.routerAgent || "free-auto";
+      const routerPrompt = buildRouterPromptFromHistory(priorHistory, input.prompt);
+      const req: RunRequest = {
+        id: newId("chat-" + routerAgent),
+        agent: routerAgent,
+        provider: routerAgent,
+        prompt: routerPrompt,
+        context: activeNote ? activeNote.content.slice(0, 8000) : "",
+        isPrivate,
+        sourcePath: activeNote?.path ?? "",
+      };
+      const got = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      this.activity.finish(actId, { agent: got.provider || got.agent, model: got.model, via: "router" });
+      return {
+        id: "a-" + Date.now().toString(36),
+        role: "assistant",
+        content: got.result,
+        createdAt: Date.now(),
+        targetId: input.targetId,
+        provider: got.provider || got.agent,
+        model: got.model,
+        via: "router",
+        durationMs: Date.now() - started,
+        isPrivate: got.isPrivate,
+      };
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+
+  async saveMultiAiChatTranscript(messages: ChatMessage[]): Promise<TFile> {
+    const firstUser = messages.find(m => m.role === "user")?.content || "Multi-KI Chat";
+    const shortTitle = firstUser.replace(/\s+/g, " ").trim().slice(0, 60);
+    const attached = messages.map(m => m.attachedNote).filter((x): x is string => Boolean(x));
+    const md = formatChatTranscriptMarkdown(messages, {
+      title: shortTitle,
+      createdAt: new Date(),
+      attachedNotes: attached,
+    });
+    const hasChatsFolder = this.app.vault.getAbstractFileByPath("Chats") instanceof TFolder;
+    const folder = hasChatsFolder ? "Chats" : cleanFolder(this.settings.runsFolder);
+    const created = await this.createNote(folder, newId("multi-ki-chat"), md);
+    await this.app.workspace.getLeaf(false).openFile(created);
+    new Notice("Multi-KI Chat gespeichert unter " + created.path);
+    return created;
+  }
+
+  async appendChatMessageToActiveOrNewNote(content: string, agentLabel: string): Promise<TFile> {
+    const active = await this.getSidebarNote();
+    const block = "\n\n## " + agentLabel + " (" + new Date().toISOString().slice(0, 16).replace("T", " ") + ")\n\n" + content.trim();
+    if (active) {
+      await this.app.vault.process(active.file, data => appendToNote(data, block));
+      new Notice("Antwort an " + active.file.path + " angehängt.");
+      return active.file;
+    }
+    const folder = cleanFolder(this.settings.runsFolder);
+    const created = await this.createNote(folder, newId("chat-antwort"), "# KI-Antwort (" + agentLabel + ")\n" + block + "\n");
+    await this.app.workspace.getLeaf(false).openFile(created);
+    new Notice("Neue Notiz erstellt: " + created.path);
+    return created;
   }
 
   async openPluginSettings(): Promise<void> {
@@ -696,7 +1015,7 @@ export default class KIZentralePlugin extends Plugin {
   }
 
   private async executeLocalNpu(task: RunRequest, isPrivate: boolean): Promise<RunResponse> {
-    const got = await callLocalNpu(task.prompt, task.context, this.localNpuConfig(), this.httpPost, this.httpGet, task.model);
+    const got = await this.trackedLocalNpu(task.prompt, task.context, "local-npu", task.prompt, task.model);
     return {
       status: "review",
       agent: "local-npu",
@@ -753,7 +1072,7 @@ export default class KIZentralePlugin extends Plugin {
     }
 
     if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, false)) {
-      const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+      const got = await this.trackedLocalNpu(prompt, context, "local-npu", prompt);
       return {
         result: got.result,
         provider: "local-npu",
@@ -790,7 +1109,7 @@ export default class KIZentralePlugin extends Plugin {
       sourcePath: source.file?.path ?? "",
     };
     try {
-      const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      const r = await this.trackedRouter(req, "router", prompt);
       return {
         result: r.result,
         provider: r.provider,
@@ -803,7 +1122,7 @@ export default class KIZentralePlugin extends Plugin {
     } catch (e) {
       if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
       if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, true)) {
-        const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+        const got = await this.trackedLocalNpu(prompt, context, "local-npu", prompt);
         return {
           result: got.result,
           provider: "local-npu",
@@ -845,7 +1164,7 @@ export default class KIZentralePlugin extends Plugin {
     if (plan === "local-npu") {
       let got;
       try {
-        got = await callLocalNpu(prompt, context, this.localNpuConfig(), this.httpPost, this.httpGet);
+        got = await this.trackedLocalNpu(prompt, context, "local-npu", "🔒 " + prompt);
       } catch (e) {
         throw new PrivateOfflineBlockedError(message(e));
       }
@@ -856,9 +1175,9 @@ export default class KIZentralePlugin extends Plugin {
     }
     if (plan === "router-local") {
       try {
-        const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, {
+        const r = await this.trackedRouter({
           id: newId(prompt), agent: "local", provider: "local", prompt, context, isPrivate: true, sourcePath,
-        });
+        }, "router", "🔒 " + prompt);
         return {
           result: r.result, provider: r.provider, model: r.model, via: "router",
           isPrivate: true, durationMs: Date.now() - started, sourcePath,
@@ -1597,7 +1916,7 @@ export default class KIZentralePlugin extends Plugin {
       return await this.executeDirect(taskFile, task);
     }
     try {
-      return await sendToRouter(this.settings.routerUrl, this.settings.routerToken, task);
+      return await this.trackedRouter(task, "router", task.prompt);
     } catch (e) {
       if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
       if (shouldRouteToLocalNpu(this.localNpuConfig(), isPrivate, target, mode, true)) {
@@ -1788,6 +2107,25 @@ class KIZentraleSidebarView extends ItemView {
     // Header
     const header = root.createDiv({ cls: "ki-zentrale-header" });
     header.createEl("h4", { cls: "ki-zentrale-title", text: "⚡ KI-Zentrale" });
+
+    // v1.9.0: 1-Klick Schnellstart für Multi-KI Chatfenster & Live-Dashboard
+    const quickBar = root.createDiv({ cls: "ki-z-quick-launch" });
+    const openChatBtn = quickBar.createEl("button", {
+      cls: "mod-cta ki-z-quick-btn",
+      text: "💬 Multi-KI Chat",
+      attr: { type: "button", title: "Einheitliches Multi-KI Chatfenster öffnen" },
+    });
+    openChatBtn.addEventListener("click", () => {
+      void this.plugin.activateMultiAiChatView(true);
+    });
+    const openDashBtn = quickBar.createEl("button", {
+      cls: "ki-z-quick-btn",
+      text: "📊 Live-Dashboard",
+      attr: { type: "button", title: "Laufende NPU- & Chat-Prozesse anzeigen" },
+    });
+    openDashBtn.addEventListener("click", () => {
+      void this.plugin.activateLiveDashboardView(true);
+    });
 
     // S25 NPU (MobiInfer) Switch Card
     const card = root.createDiv({ cls: "ki-zentrale-npu-card" });

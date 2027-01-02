@@ -21,10 +21,12 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var main_exports = {};
 __export(main_exports, {
   VIEW_TYPE_KI_ZENTRALE: () => VIEW_TYPE_KI_ZENTRALE,
+  VIEW_TYPE_LIVE_DASHBOARD: () => VIEW_TYPE_LIVE_DASHBOARD,
+  VIEW_TYPE_MULTI_AI_CHAT: () => VIEW_TYPE_MULTI_AI_CHAT,
   default: () => KIZentralePlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian2 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/router-client.ts
 var import_obsidian = require("obsidian");
@@ -4066,6 +4068,1070 @@ function isRouteAllowedForVaultTools(route, isPrivate) {
   return route === "local-npu" || route === "router-local";
 }
 
+// src/activity-tracker.ts
+var MAX_ACTIVITY_HISTORY = 60;
+function summarizeTaskTitle(raw, maxLen = 80) {
+  const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Unbenannte Aufgabe";
+  if (cleaned.length <= maxLen) return cleaned;
+  return cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd() + "\u2026";
+}
+function sourceBadgeLabel(source) {
+  switch (source) {
+    case "local-npu":
+      return "\u{1F9E0} NPU";
+    case "multi-ai-chat":
+      return "\u{1F4AC} Chat";
+    case "skill":
+      return "\u2699\uFE0F Skill";
+    case "router":
+      return "\u{1F310} Router";
+  }
+}
+function formatElapsed(ms) {
+  const safe = Math.max(0, Number.isFinite(ms) ? ms : 0);
+  if (safe < 6e4) {
+    return (safe / 1e3).toFixed(1) + " s";
+  }
+  const totalSec = Math.floor(safe / 1e3);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return mins + "m " + String(secs).padStart(2, "0") + "s";
+}
+function formatClockTime(ts) {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return hh + ":" + mm + ":" + ss;
+}
+var ActivityTracker = class {
+  constructor(maxHistory = MAX_ACTIVITY_HISTORY) {
+    this.maxHistory = maxHistory;
+    this.active = /* @__PURE__ */ new Map();
+    this.completed = [];
+    this.listeners = /* @__PURE__ */ new Set();
+    this.seq = 0;
+  }
+  start(input) {
+    this.seq += 1;
+    const now = typeof input.startedAt === "number" ? input.startedAt : Date.now();
+    const id = "act-" + now.toString(36) + "-" + this.seq;
+    const entry = {
+      id,
+      source: input.source,
+      agent: (input.agent || "auto").trim(),
+      model: input.model?.trim() || void 0,
+      via: input.via,
+      title: summarizeTaskTitle(input.title),
+      status: "running",
+      startedAt: now
+    };
+    this.active.set(id, entry);
+    this.emit();
+    return id;
+  }
+  finish(id, details) {
+    const entry = this.active.get(id);
+    if (!entry) return null;
+    this.active.delete(id);
+    const finishedAt = typeof details?.finishedAt === "number" ? details.finishedAt : Date.now();
+    const done = {
+      ...entry,
+      agent: details?.agent?.trim() || entry.agent,
+      model: details?.model?.trim() || entry.model,
+      via: details?.via ?? entry.via,
+      status: "done",
+      finishedAt,
+      durationMs: Math.max(0, finishedAt - entry.startedAt)
+    };
+    this.pushCompleted(done);
+    this.emit();
+    return done;
+  }
+  fail(id, errorMessage, finishedAt) {
+    const entry = this.active.get(id);
+    if (!entry) return null;
+    this.active.delete(id);
+    const end = typeof finishedAt === "number" ? finishedAt : Date.now();
+    const failed = {
+      ...entry,
+      status: "error",
+      finishedAt: end,
+      durationMs: Math.max(0, end - entry.startedAt),
+      errorMessage: summarizeTaskTitle(errorMessage || "Unbekannter Fehler", 180)
+    };
+    this.pushCompleted(failed);
+    this.emit();
+    return failed;
+  }
+  running() {
+    return Array.from(this.active.values()).sort((a, b) => b.startedAt - a.startedAt);
+  }
+  history() {
+    return this.completed.slice();
+  }
+  stats() {
+    let runningNpu = 0;
+    let runningChat = 0;
+    for (const e of this.active.values()) {
+      if (e.source === "local-npu" || e.via === "local-npu" || e.agent === "local-npu") runningNpu += 1;
+      if (e.source === "multi-ai-chat") runningChat += 1;
+    }
+    let completedNpu = 0;
+    let completedChat = 0;
+    let errorTotal = 0;
+    for (const e of this.completed) {
+      if (e.status === "error") errorTotal += 1;
+      if (e.source === "local-npu" || e.via === "local-npu" || e.agent === "local-npu") completedNpu += 1;
+      if (e.source === "multi-ai-chat") completedChat += 1;
+    }
+    return {
+      runningTotal: this.active.size,
+      runningNpu,
+      runningChat,
+      completedTotal: this.completed.length,
+      completedNpu,
+      completedChat,
+      errorTotal
+    };
+  }
+  clearHistory() {
+    if (!this.completed.length) return;
+    this.completed = [];
+    this.emit();
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  pushCompleted(entry) {
+    this.completed.unshift(entry);
+    if (this.completed.length > this.maxHistory) {
+      this.completed.length = this.maxHistory;
+    }
+  }
+  emit() {
+    for (const fn of Array.from(this.listeners)) {
+      try {
+        fn();
+      } catch {
+      }
+    }
+  }
+};
+
+// src/multi-ai-chat.ts
+var CHAT_TARGETS = [
+  { id: "auto", label: "\u26A1 Auto-Routing", shortLabel: "\u26A1 Auto", kind: "auto", description: "PC-Router (free-auto) oder lokale S25-NPU im Mobil-/Direktmodus" },
+  { id: "local-npu", label: "\u{1F9E0} S25-NPU (Lokal, Privat)", shortLabel: "\u{1F9E0} S25-NPU", kind: "local", description: "Lokale MobiInfer Hexagon-NPU (100 % privat & offline)" },
+  { id: "groq", label: "\u{1F680} Groq", shortLabel: "\u{1F680} Groq", kind: "free-cloud", description: "Ultraschnelle Cloud-Inferenz (Router oder Direkt-API-Key)" },
+  { id: "gemini", label: "\u2728 Gemini", shortLabel: "\u2728 Gemini", kind: "free-cloud", description: "Google Gemini (Router oder Direkt-API-Key)" },
+  { id: "openrouter", label: "\u{1F310} OpenRouter (Free Auto)", shortLabel: "\u{1F310} OpenRouter", kind: "free-cloud", description: "OpenRouter Free-Modelle (Router oder Direkt-API-Key)" },
+  { id: "claude", label: "\u{1F7E0} Claude", shortLabel: "\u{1F7E0} Claude", kind: "router-cloud", description: "Anthropic Claude \xFCber PC-Router (:4310)" },
+  { id: "chatgpt", label: "\u{1F7E2} ChatGPT", shortLabel: "\u{1F7E2} ChatGPT", kind: "router-cloud", description: "OpenAI ChatGPT \xFCber PC-Router (:4310)" },
+  { id: "deepseek", label: "\u{1F535} DeepSeek", shortLabel: "\u{1F535} DeepSeek", kind: "router-cloud", description: "DeepSeek \xFCber PC-Router (:4310)" },
+  { id: "grok", label: "\u26AB Grok", shortLabel: "\u26AB Grok", kind: "router-cloud", description: "xAI Grok \xFCber PC-Router (:4310)" },
+  { id: "perplexity", label: "\u{1F50E} Perplexity", shortLabel: "\u{1F50E} Perplexity", kind: "router-cloud", description: "Perplexity Web-Suche \xFCber PC-Router (:4310)" }
+];
+function getChatTarget(id) {
+  return CHAT_TARGETS.find((t) => t.id === id) ?? CHAT_TARGETS[0];
+}
+function isChatTargetId(value) {
+  return typeof value === "string" && CHAT_TARGETS.some((t) => t.id === value);
+}
+var DEFAULT_CHAT_MAX_TURNS = 12;
+var DEFAULT_CHAT_MAX_NOTE_CHARS = 8e3;
+function parseRouterHealth(text, checkedAt = Date.now()) {
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { reachable: false, agents: {}, freeAutoConfigured: [], error: "Ung\xFCltige Router-Antwort", checkedAt };
+  }
+  if (!data || data.ok !== true) {
+    return { reachable: false, agents: {}, freeAutoConfigured: [], error: "Router meldet nicht ok", checkedAt };
+  }
+  const agents = {};
+  if (data.agents && typeof data.agents === "object") {
+    for (const [k, v] of Object.entries(data.agents)) {
+      if (v && typeof v === "object") {
+        agents[k] = {
+          configured: Boolean(v.configured),
+          model: typeof v.model === "string" ? v.model : void 0
+        };
+      }
+    }
+  }
+  const freeAutoConfigured = Array.isArray(data.freeAuto?.configured) ? data.freeAuto.configured.filter((x) => typeof x === "string") : [];
+  return { reachable: true, agents, freeAutoConfigured, checkedAt };
+}
+function trimChatHistory(messages, maxTurns = DEFAULT_CHAT_MAX_TURNS) {
+  const limit = Math.max(1, maxTurns) * 2;
+  const dialog = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  if (dialog.length <= limit) return dialog;
+  return dialog.slice(dialog.length - limit);
+}
+function buildChatMessages(history, userPrompt, noteContext, maxTurns = DEFAULT_CHAT_MAX_TURNS, maxNoteChars = DEFAULT_CHAT_MAX_NOTE_CHARS) {
+  const out = [
+    { role: "system", content: SYSTEM_PROMPT }
+  ];
+  for (const m of trimChatHistory(history, maxTurns)) {
+    const content = (m.content || "").trim();
+    if (!content) continue;
+    out.push({ role: m.role === "user" ? "user" : "assistant", content });
+  }
+  let userContent = userPrompt.trim();
+  if (noteContext && noteContext.content.trim()) {
+    const raw = noteContext.content.trim();
+    const clipped = raw.length > maxNoteChars ? raw.slice(0, maxNoteChars) + "\n\u2026 [Notiz f\xFCr schnellen Kontext gek\xFCrzt]" : raw;
+    userContent += "\n\nAktive Obsidian-Notiz (" + noteContext.title + ", Pfad: " + noteContext.path + "):\n" + clipped;
+  }
+  out.push({ role: "user", content: userContent });
+  return out;
+}
+function buildRouterPromptFromHistory(history, userPrompt, maxTurns = DEFAULT_CHAT_MAX_TURNS) {
+  const prior = trimChatHistory(history, maxTurns);
+  if (!prior.length) return userPrompt.trim();
+  const lines = ["Bisheriger Gespr\xE4chsverlauf:"];
+  for (const m of prior) {
+    const who = m.role === "user" ? "Benutzer" : "KI" + (m.provider ? " (" + m.provider + ")" : "");
+    lines.push(who + ": " + m.content.trim());
+  }
+  lines.push("");
+  lines.push("Aktuelle Nachricht des Benutzers:");
+  lines.push(userPrompt.trim());
+  return lines.join("\n");
+}
+function routerHasTarget(router, targetId) {
+  if (!router?.reachable) return false;
+  if (targetId === "auto") {
+    return router.freeAutoConfigured.length > 0 || Object.values(router.agents).some((a) => a.configured);
+  }
+  if (router.agents[targetId]?.configured) return true;
+  if (router.freeAutoConfigured.includes(targetId)) return true;
+  return false;
+}
+function planMultiAiRoute(targetId, env) {
+  const routerUp = Boolean(env.router?.reachable);
+  const canUseRouter = env.executionMode !== "direct" && routerUp;
+  const directSet = new Set(env.directConfiguredIds);
+  const hasDirect = (id) => directSet.has(id);
+  if (env.isPrivate) {
+    if (env.npuOnline || env.npuEnabled) {
+      return { route: "local-npu" };
+    }
+    if (canUseRouter && env.router?.agents?.local?.configured) {
+      return { route: "router", routerAgent: "local" };
+    }
+    return {
+      route: "unavailable",
+      notice: "\u{1F512} #privat-Schutz aktiv: Cloud-KIs sind gesperrt. Bitte lokale S25-NPU (MobiInfer) starten.",
+      fallbackTarget: "local-npu"
+    };
+  }
+  if (targetId === "local-npu") {
+    if (env.npuOnline || env.npuEnabled) return { route: "local-npu" };
+    return {
+      route: "unavailable",
+      notice: "Lokale S25-NPU (MobiInfer) ist aktuell nicht aktiv oder offline. Starte MobiInfer oder wechsle auf Auto-Routing.",
+      fallbackTarget: "auto"
+    };
+  }
+  if (targetId === "auto") {
+    if ((env.isMobile || env.executionMode === "direct") && (env.npuOnline || env.npuEnabled)) {
+      return { route: "local-npu" };
+    }
+    if (canUseRouter && routerHasTarget(env.router, "auto")) {
+      const routerAgent = env.router.freeAutoConfigured.length > 0 ? "free-auto" : "local";
+      return { route: "router", routerAgent };
+    }
+    if (env.npuOnline || env.npuEnabled) {
+      return { route: "local-npu" };
+    }
+    if (env.directConfiguredIds.length > 0) {
+      return { route: "direct", directProvider: "free-auto" };
+    }
+    return {
+      route: "unavailable",
+      notice: "Keine KI sofort bereit: Weder PC-Router noch lokale S25-NPU noch Direkt-API-Keys sind erreichbar.",
+      fallbackTarget: "local-npu"
+    };
+  }
+  if (canUseRouter && routerHasTarget(env.router, targetId)) {
+    return { route: "router", routerAgent: targetId };
+  }
+  if (env.executionMode !== "router" && hasDirect(targetId)) {
+    return { route: "direct", directProvider: targetId };
+  }
+  const opt = getChatTarget(targetId);
+  const fallback = env.npuOnline || env.npuEnabled ? "local-npu" : "auto";
+  const reason = !routerUp ? opt.label + " ben\xF6tigt den PC-Router (:4310) oder einen eigenen API-Key in den KI-Zentrale-Einstellungen." : opt.label + " hat im PC-Router aktuell keinen API-Key konfiguriert.";
+  return {
+    route: "unavailable",
+    notice: reason + " Du kannst direkt mit einem Klick auf " + getChatTarget(fallback).shortLabel + " ausweichen.",
+    fallbackTarget: fallback
+  };
+}
+function evaluateTargetAvailability(targetId, env) {
+  const plan = planMultiAiRoute(targetId, env);
+  if (plan.route !== "unavailable") {
+    const label = plan.route === "local-npu" ? "Lokal (S25-NPU)" : plan.route === "router" ? "\xDCber PC-Router (:4310)" : "Direkt-API";
+    return { targetId, ready: true, route: plan.route, reason: label };
+  }
+  return {
+    targetId,
+    ready: false,
+    route: "unavailable",
+    reason: plan.notice || "Nicht konfiguriert",
+    fallbackTarget: plan.fallbackTarget
+  };
+}
+function extractChatText2(data) {
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content ?? choice?.text ?? data?.message?.content ?? data?.output_text;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => typeof part === "string" ? part : typeof part?.text === "string" ? part.text : "").join("");
+  }
+  return "";
+}
+async function callLocalNpuMessages(messages, cfg, post, get, modelOverride) {
+  const base = normalizeLocalNpuUrl(cfg.url || DEFAULT_LOCAL_NPU_URL);
+  let model = (modelOverride || "").trim() || (cfg.model || "").trim();
+  if (!model) {
+    const models = await fetchLocalNpuModels(cfg, get);
+    if (!models.length) {
+      throw new ProviderError(
+        "Kein Modell im MobiInfer Local API Server gefunden (" + base + "/models). Bitte in MobiInfer ein Modell laden.",
+        0
+      );
+    }
+    model = models[0];
+  }
+  const headers = { "Content-Type": "application/json" };
+  if ((cfg.apiKey || "").trim()) headers.Authorization = "Bearer " + cfg.apiKey.trim();
+  let res;
+  try {
+    res = await post(
+      base + "/chat/completions",
+      headers,
+      JSON.stringify({
+        model,
+        messages,
+        stream: false,
+        enable_thinking: false,
+        chat_template_kwargs: { enable_thinking: false }
+      })
+    );
+  } catch (e) {
+    throw new ProviderError(formatNpuOfflineHint(base, e), 0, true);
+  }
+  if (res.status < 200 || res.status >= 300) {
+    let detail = "";
+    try {
+      const data = JSON.parse(res.text);
+      const err = data?.error;
+      detail = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "";
+    } catch {
+    }
+    throw new ProviderError(
+      "S25 NPU (MobiInfer): HTTP " + res.status + (detail ? " \u2013 " + detail.slice(0, 200) : ""),
+      res.status
+    );
+  }
+  let out = null;
+  try {
+    out = JSON.parse(res.text);
+  } catch {
+  }
+  const result = extractChatText2(out);
+  if (!result.trim()) {
+    throw new ProviderError("S25 NPU (MobiInfer): keine Textantwort geliefert.", res.status);
+  }
+  return {
+    result: result.trim(),
+    model: typeof out?.model === "string" && out.model.trim() ? out.model.trim() : model,
+    url: base
+  };
+}
+async function callDirectMessages(providerId, messages, cfg, post, modelOverride) {
+  const candidates = providerId === "free-auto" ? configuredFreeProviders(cfg) : isFreeProviderId(providerId) && isProviderConfigured(freeProvider(providerId), cfg) ? [freeProvider(providerId)] : [];
+  if (!candidates.length) {
+    throw new ProviderError("Kein konfigurierter Direkt-API-Schl\xFCssel f\xFCr " + providerId + " vorhanden.", 0);
+  }
+  let lastErr = null;
+  for (const p of candidates) {
+    const url = freeChatUrl(p, cfg);
+    const model = freeModel(p, cfg, providerId === p.id ? modelOverride : void 0);
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + (cfg.apiKeys[p.id] || "").trim()
+    };
+    try {
+      const res = await post(url, headers, JSON.stringify({ model, messages, stream: false }));
+      if (res.status < 200 || res.status >= 300) {
+        let detail = "";
+        try {
+          const data = JSON.parse(res.text);
+          const err = data?.error;
+          detail = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "";
+        } catch {
+        }
+        throw new ProviderError(p.name + ": HTTP " + res.status + (detail ? " \u2013 " + detail.slice(0, 180) : ""), res.status);
+      }
+      let out = null;
+      try {
+        out = JSON.parse(res.text);
+      } catch {
+      }
+      const text = extractChatText2(out);
+      if (!text.trim()) throw new ProviderError(p.name + ": leere Antwort erhalten.", res.status);
+      return {
+        result: text.trim(),
+        provider: p.id,
+        model: typeof out?.model === "string" && out.model.trim() ? out.model.trim() : model
+      };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Direkt-Anfrage fehlgeschlagen.");
+}
+function formatChatTranscriptMarkdown(messages, meta) {
+  const now = meta?.createdAt ?? /* @__PURE__ */ new Date();
+  const isoDate = now.toISOString().slice(0, 10);
+  const isoStamp = now.toISOString().slice(0, 16).replace("T", " ");
+  const dialog = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const agents = Array.from(new Set(
+    dialog.filter((m) => m.role === "assistant").map((m) => m.provider || m.targetId || "ki").filter(Boolean)
+  ));
+  const title = (meta?.title || "").trim() || "Multi-KI Chat " + isoDate;
+  const attached = Array.from(new Set((meta?.attachedNotes || []).filter(Boolean)));
+  const lines = [
+    "---",
+    "type: multi-ki-chat",
+    "created: " + isoDate,
+    "agents: [" + agents.join(", ") + "]",
+    "tags: [ki-zentrale, multi-ki-chat]",
+    "---",
+    "",
+    "# " + title,
+    "",
+    "- **Gespeichert:** " + isoStamp,
+    "- **Nachrichten:** " + dialog.length,
+    "- **Beteiligte KIs:** " + (agents.length ? agents.join(", ") : "keine")
+  ];
+  if (attached.length) {
+    lines.push("- **Kontext-Notizen:** " + attached.map((n) => "[[" + n.replace(/\.md$/i, "") + "]]").join(", "));
+  }
+  lines.push("", "---", "");
+  for (const m of dialog) {
+    if (m.role === "user") {
+      lines.push("## \u{1F464} Du");
+      if (m.attachedNote) {
+        lines.push("_Kontext:_ [[" + m.attachedNote.replace(/\.md$/i, "") + "]]", "");
+      }
+      lines.push(m.content.trim(), "");
+    } else {
+      const badge = m.provider ? getChatTarget(m.provider).label : m.targetId ? getChatTarget(m.targetId).label : "\u{1F916} KI";
+      const metaBits = [];
+      if (m.model) metaBits.push(m.model);
+      if (typeof m.durationMs === "number") metaBits.push((m.durationMs / 1e3).toFixed(1) + " s");
+      lines.push("## " + badge + (metaBits.length ? " (" + metaBits.join(" \xB7 ") + ")" : ""));
+      lines.push(m.content.trim(), "");
+    }
+  }
+  return lines.join("\n").trimEnd() + "\n";
+}
+
+// src/multi-ai-chat-view.ts
+var import_obsidian2 = require("obsidian");
+var VIEW_TYPE_MULTI_AI_CHAT = "ki-zentrale-chat-view";
+var MultiAiChatView = class extends import_obsidian2.ItemView {
+  constructor(leaf, host) {
+    super(leaf);
+    this.host = host;
+    this.selectEl = null;
+    this.pillBtns = /* @__PURE__ */ new Map();
+    this.statusBadgeEl = null;
+    this.messagesEl = null;
+    this.noteToggleBtn = null;
+    this.inputEl = null;
+    this.sendBtnEl = null;
+    this.attachActiveNote = true;
+    this.busy = false;
+    this.lastPromptForFallback = "";
+  }
+  getViewType() {
+    return VIEW_TYPE_MULTI_AI_CHAT;
+  }
+  getDisplayText() {
+    return "Multi-KI Chat";
+  }
+  getIcon() {
+    return "message-square";
+  }
+  async onOpen() {
+    this.render();
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      void this.updateNoteToggleLabel();
+    }));
+    void this.updateNoteToggleLabel();
+    void this.refreshStatuses(false);
+  }
+  async onClose() {
+    this.contentEl.empty();
+  }
+  render() {
+    const { contentEl } = this;
+    contentEl.empty();
+    const root = contentEl.createDiv({ cls: "ki-z-chat-root" });
+    const header = root.createDiv({ cls: "ki-z-chat-header" });
+    header.createEl("h4", { cls: "ki-z-chat-title", text: "\u{1F4AC} Multi-KI Chat" });
+    const headerActions = header.createDiv({ cls: "ki-z-chat-header-actions" });
+    const dashBtn = headerActions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u{1F4CA} Dashboard",
+      attr: { type: "button", title: "Live-Dashboard (NPU & Chat) \xF6ffnen" }
+    });
+    dashBtn.addEventListener("click", () => {
+      void this.host.activateLiveDashboardView(true);
+    });
+    const saveBtn = headerActions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u{1F4BE} Speichern",
+      attr: { type: "button", title: "Gesamten Chat als Markdown-Notiz speichern" }
+    });
+    saveBtn.addEventListener("click", () => {
+      void this.handleSaveTranscript();
+    });
+    const clearBtn = headerActions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u{1F5D1}\uFE0F Neu",
+      attr: { type: "button", title: "Neuen Chat starten (Verlauf leeren)" }
+    });
+    clearBtn.addEventListener("click", () => {
+      if (this.busy) return;
+      this.host.chatMessages = [];
+      this.renderMessages();
+      new import_obsidian2.Notice("Multi-KI Chat: Neuer Chat gestartet.");
+    });
+    const refreshBtn = headerActions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u21BB",
+      attr: { type: "button", title: "Status von S25-NPU & PC-Router pr\xFCfen" }
+    });
+    refreshBtn.addEventListener("click", () => {
+      void this.refreshStatuses(true);
+    });
+    const switcher = root.createDiv({ cls: "ki-z-chat-switcher" });
+    const selectRow = switcher.createDiv({ cls: "ki-z-chat-select-row" });
+    const select = selectRow.createEl("select", {
+      cls: "ki-z-chat-select dropdown",
+      attr: { "aria-label": "KI-Ziel ausw\xE4hlen" }
+    });
+    for (const opt of CHAT_TARGETS) {
+      const o = select.createEl("option", { value: opt.id, text: opt.label });
+      if (opt.id === this.host.activeChatTarget) o.selected = true;
+    }
+    select.addEventListener("change", () => {
+      if (isChatTargetId(select.value)) {
+        this.setTarget(select.value);
+      }
+    });
+    this.selectEl = select;
+    this.statusBadgeEl = selectRow.createDiv({ cls: "ki-z-chat-status-badge", text: "Pr\xFCfe Status\u2026" });
+    const pills = switcher.createDiv({ cls: "ki-z-chat-pills" });
+    this.pillBtns.clear();
+    for (const opt of CHAT_TARGETS) {
+      const btn = pills.createEl("button", {
+        cls: "ki-z-chat-pill",
+        text: opt.shortLabel,
+        attr: { type: "button", title: opt.description }
+      });
+      btn.addEventListener("click", () => this.setTarget(opt.id));
+      this.pillBtns.set(opt.id, btn);
+    }
+    this.messagesEl = root.createDiv({ cls: "ki-z-chat-messages" });
+    const footer = root.createDiv({ cls: "ki-z-chat-footer" });
+    const noteBtn = footer.createEl("button", {
+      cls: "ki-z-chat-note-toggle is-on",
+      text: "\u{1F4C4} Aktuelle Notiz als Kontext: AN",
+      attr: { type: "button", "aria-pressed": "true" }
+    });
+    noteBtn.addEventListener("click", () => {
+      this.attachActiveNote = !this.attachActiveNote;
+      noteBtn.toggleClass("is-on", this.attachActiveNote);
+      noteBtn.setAttr("aria-pressed", this.attachActiveNote ? "true" : "false");
+      void this.updateNoteToggleLabel();
+    });
+    this.noteToggleBtn = noteBtn;
+    const composeRow = footer.createDiv({ cls: "ki-z-chat-compose-row" });
+    const textarea = composeRow.createEl("textarea", {
+      cls: "ki-z-chat-input",
+      attr: {
+        rows: import_obsidian2.Platform.isMobile ? "2" : "3",
+        placeholder: import_obsidian2.Platform.isMobile ? "Nachricht an die gew\xE4hlte KI\u2026" : "Nachricht schreiben\u2026 (Enter = Senden, Shift+Enter = Zeilenumbruch)"
+      }
+    });
+    textarea.addEventListener("keydown", (ev) => {
+      if (!import_obsidian2.Platform.isMobile && ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        void this.handleSend();
+      }
+    });
+    this.inputEl = textarea;
+    const sendBtn = composeRow.createEl("button", {
+      cls: "ki-z-chat-send-btn mod-cta",
+      text: "Senden",
+      attr: { type: "button" }
+    });
+    sendBtn.addEventListener("click", () => {
+      void this.handleSend();
+    });
+    this.sendBtnEl = sendBtn;
+    this.syncTargetUi();
+    this.renderMessages();
+  }
+  setTarget(targetId) {
+    this.host.activeChatTarget = targetId;
+    this.syncTargetUi();
+  }
+  currentAvailability(targetId) {
+    return evaluateTargetAvailability(targetId, {
+      npuOnline: Boolean(this.host.lastNpuStatus?.ok),
+      npuEnabled: this.host.settings.localNpuEnabled,
+      router: this.host.lastRouterHealth,
+      directConfiguredIds: this.host.getDirectConfiguredIds(),
+      executionMode: this.host.settings.executionMode,
+      isMobile: import_obsidian2.Platform.isMobile,
+      isPrivate: this.host.settings.privateOfflineMode
+    });
+  }
+  syncTargetUi() {
+    const active = this.host.activeChatTarget;
+    if (this.selectEl && this.selectEl.value !== active) {
+      this.selectEl.value = active;
+    }
+    for (const [id, btn] of this.pillBtns.entries()) {
+      const avail = this.currentAvailability(id);
+      btn.toggleClass("is-active", id === active);
+      btn.toggleClass("is-ready", avail.ready);
+      btn.toggleClass("is-unconfigured", !avail.ready);
+    }
+    if (this.statusBadgeEl) {
+      const avail = this.currentAvailability(active);
+      this.statusBadgeEl.removeClass("is-ok", "is-warn");
+      if (avail.ready) {
+        this.statusBadgeEl.addClass("is-ok");
+        this.statusBadgeEl.setText("\u{1F7E2} Bereit \xB7 " + avail.reason);
+      } else {
+        this.statusBadgeEl.addClass("is-warn");
+        this.statusBadgeEl.setText("\u{1F7E0} Nicht konfiguriert");
+      }
+    }
+  }
+  async refreshStatuses(notify) {
+    if (this.statusBadgeEl) this.statusBadgeEl.setText("Pr\xFCfe Status\u2026");
+    try {
+      const res = await this.host.probeAllStatuses();
+      this.syncTargetUi();
+      if (notify) {
+        const npuTxt = res.npu.ok ? "S25-NPU online (" + (res.npu.activeModel || "geladen") + ")" : "S25-NPU offline";
+        const routerTxt = res.router.reachable ? "PC-Router online" : "PC-Router nicht verbunden";
+        new import_obsidian2.Notice("Multi-KI Status: " + npuTxt + " \xB7 " + routerTxt);
+      }
+    } catch {
+      this.syncTargetUi();
+    }
+  }
+  async updateNoteToggleLabel() {
+    if (!this.noteToggleBtn) return;
+    const note2 = await this.host.getActiveChatNote();
+    if (!this.attachActiveNote) {
+      this.noteToggleBtn.setText("\u{1F4C4} Aktuelle Notiz als Kontext: AUS");
+      return;
+    }
+    if (note2) {
+      this.noteToggleBtn.setText("\u{1F4C4} Kontext: " + note2.title);
+    } else {
+      this.noteToggleBtn.setText("\u{1F4C4} Aktuelle Notiz als Kontext: AN (keine Notiz offen)");
+    }
+  }
+  renderMessages() {
+    const hostEl = this.messagesEl;
+    if (!hostEl) return;
+    hostEl.empty();
+    if (!this.host.chatMessages.length) {
+      const empty = hostEl.createDiv({ cls: "ki-z-chat-empty" });
+      empty.createDiv({ cls: "ki-z-chat-empty-title", text: "Ein Chatfenster f\xFCr alle deine KIs" });
+      empty.createDiv({
+        cls: "ki-z-chat-empty-sub",
+        text: "Wechsle oben jederzeit mitten im Gespr\xE4ch zwischen S25-NPU (lokal), Auto-Routing, Groq, Gemini, OpenRouter oder deinen PC-Router-KIs \u2014 ohne Verlauf zu verlieren."
+      });
+      return;
+    }
+    for (const msg of this.host.chatMessages) {
+      if (msg.role === "user") {
+        const row = hostEl.createDiv({ cls: "ki-z-chat-msg is-user" });
+        const bubble = row.createDiv({ cls: "ki-z-chat-bubble" });
+        if (msg.attachedNote) {
+          bubble.createDiv({ cls: "ki-z-chat-meta", text: "\u{1F4C4} " + msg.attachedNote });
+        }
+        bubble.createDiv({ cls: "ki-z-chat-body", text: msg.content });
+      } else if (msg.role === "notice") {
+        const row = hostEl.createDiv({ cls: "ki-z-chat-msg is-notice" });
+        const bubble = row.createDiv({ cls: "ki-z-chat-bubble" });
+        bubble.createDiv({ cls: "ki-z-chat-body", text: msg.content });
+        if (msg.fallbackTarget) {
+          const fb = msg.fallbackTarget;
+          const fbBtn = bubble.createEl("button", {
+            cls: "ki-z-chat-fallback-btn",
+            text: "Mit " + getChatTarget(fb).shortLabel + " versuchen",
+            attr: { type: "button" }
+          });
+          fbBtn.addEventListener("click", () => {
+            this.setTarget(fb);
+            if (this.lastPromptForFallback && !this.busy) {
+              void this.sendPrompt(this.lastPromptForFallback);
+            }
+          });
+        }
+      } else {
+        const row = hostEl.createDiv({ cls: "ki-z-chat-msg is-assistant" });
+        const bubble = row.createDiv({ cls: "ki-z-chat-bubble" });
+        const metaRow = bubble.createDiv({ cls: "ki-z-chat-meta-row" });
+        const label = msg.provider ? getChatTarget(msg.provider).shortLabel : msg.targetId ? getChatTarget(msg.targetId).shortLabel : "\u{1F916} KI";
+        metaRow.createSpan({ cls: "ki-z-chat-ai-badge", text: label });
+        const details = [];
+        if (msg.model) details.push(msg.model);
+        if (typeof msg.durationMs === "number") details.push(formatElapsed(msg.durationMs));
+        if (msg.isPrivate) details.push("\u{1F512} lokal");
+        if (details.length) {
+          metaRow.createSpan({ cls: "ki-z-chat-meta", text: details.join(" \xB7 ") });
+        }
+        bubble.createDiv({ cls: "ki-z-chat-body", text: msg.content });
+        const actions = bubble.createDiv({ cls: "ki-z-chat-msg-actions" });
+        const copyBtn = actions.createEl("button", {
+          cls: "ki-z-chat-mini-btn",
+          text: "\u{1F4CB} Kopieren",
+          attr: { type: "button" }
+        });
+        copyBtn.addEventListener("click", () => {
+          void this.copyText(msg.content);
+        });
+        const appendBtn = actions.createEl("button", {
+          cls: "ki-z-chat-mini-btn",
+          text: "\u{1F4BE} In Notiz anh\xE4ngen",
+          attr: { type: "button" }
+        });
+        appendBtn.addEventListener("click", () => {
+          void this.host.appendChatMessageToActiveOrNewNote(msg.content, label);
+        });
+      }
+    }
+    if (this.busy) {
+      const typing = hostEl.createDiv({ cls: "ki-z-chat-msg is-assistant is-pending" });
+      const bubble = typing.createDiv({ cls: "ki-z-chat-bubble" });
+      bubble.createDiv({
+        cls: "ki-z-chat-body",
+        text: "\u23F3 " + getChatTarget(this.host.activeChatTarget).shortLabel + " antwortet\u2026"
+      });
+    }
+    hostEl.scrollTop = hostEl.scrollHeight;
+  }
+  async handleSend() {
+    if (!this.inputEl || this.busy) return;
+    const text = this.inputEl.value.trim();
+    if (!text) return;
+    this.inputEl.value = "";
+    await this.sendPrompt(text);
+  }
+  async sendPrompt(text) {
+    this.lastPromptForFallback = text;
+    this.busy = true;
+    if (this.sendBtnEl) {
+      this.sendBtnEl.disabled = true;
+      this.sendBtnEl.setText("\u2026");
+    }
+    const activeNote = this.attachActiveNote ? await this.host.getActiveChatNote() : null;
+    this.host.chatMessages.push({
+      id: "u-" + Date.now().toString(36),
+      role: "user",
+      content: text,
+      createdAt: Date.now(),
+      targetId: this.host.activeChatTarget,
+      attachedNote: activeNote?.path
+    });
+    this.renderMessages();
+    try {
+      const reply = await this.host.runMultiAiChatTurn({
+        targetId: this.host.activeChatTarget,
+        prompt: text,
+        attachActiveNote: this.attachActiveNote
+      });
+      this.host.chatMessages.push(reply);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const fallback = this.host.activeChatTarget === "local-npu" ? "auto" : "local-npu";
+      this.host.chatMessages.push({
+        id: "n-" + Date.now().toString(36),
+        role: "notice",
+        content: "Hinweis: " + msg,
+        createdAt: Date.now(),
+        fallbackTarget: fallback
+      });
+    } finally {
+      this.busy = false;
+      if (this.sendBtnEl) {
+        this.sendBtnEl.disabled = false;
+        this.sendBtnEl.setText("Senden");
+      }
+      this.syncTargetUi();
+      this.renderMessages();
+    }
+  }
+  async handleSaveTranscript() {
+    const dialogCount = this.host.chatMessages.filter((m) => m.role === "user" || m.role === "assistant").length;
+    if (!dialogCount) {
+      new import_obsidian2.Notice("Multi-KI Chat: Noch keine Nachrichten zum Speichern vorhanden.");
+      return;
+    }
+    try {
+      await this.host.saveMultiAiChatTranscript(this.host.chatMessages);
+    } catch (e) {
+      new import_obsidian2.Notice("Multi-KI Chat: Speichern fehlgeschlagen \u2013 " + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+  async copyText(text) {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        new import_obsidian2.Notice("Multi-KI Chat: Antwort in die Zwischenablage kopiert.");
+      } else {
+        new import_obsidian2.Notice("Zwischenablage auf diesem Ger\xE4t nicht verf\xFCgbar.");
+      }
+    } catch {
+      new import_obsidian2.Notice("Konnte nicht in die Zwischenablage kopieren.");
+    }
+  }
+};
+
+// src/live-dashboard-view.ts
+var import_obsidian3 = require("obsidian");
+var VIEW_TYPE_LIVE_DASHBOARD = "ki-zentrale-dashboard-view";
+var LiveDashboardView = class extends import_obsidian3.ItemView {
+  constructor(leaf, host) {
+    super(leaf);
+    this.host = host;
+    this.cardsEl = null;
+    this.runningListEl = null;
+    this.historyListEl = null;
+    this.unsubActivity = null;
+    this.tickTimer = null;
+  }
+  getViewType() {
+    return VIEW_TYPE_LIVE_DASHBOARD;
+  }
+  getDisplayText() {
+    return "Live-Dashboard (NPU & Chat)";
+  }
+  getIcon() {
+    return "activity";
+  }
+  async onOpen() {
+    this.renderShell();
+    this.unsubActivity = this.host.activity.subscribe(() => {
+      this.refreshLiveSections();
+    });
+    this.refreshLiveSections();
+    void this.refreshProbes(false);
+  }
+  async onClose() {
+    if (this.unsubActivity) {
+      this.unsubActivity();
+      this.unsubActivity = null;
+    }
+    this.stopTimer();
+    this.contentEl.empty();
+  }
+  renderShell() {
+    const { contentEl } = this;
+    contentEl.empty();
+    const root = contentEl.createDiv({ cls: "ki-z-dash-root" });
+    const header = root.createDiv({ cls: "ki-z-dash-header" });
+    header.createEl("h4", { cls: "ki-z-dash-title", text: "\u{1F4CA} Live-Dashboard (NPU & Chat)" });
+    const actions = header.createDiv({ cls: "ki-z-dash-actions" });
+    const chatBtn = actions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u{1F4AC} Chat \xF6ffnen",
+      attr: { type: "button" }
+    });
+    chatBtn.addEventListener("click", () => {
+      void this.host.activateMultiAiChatView(true);
+    });
+    const refreshBtn = actions.createEl("button", {
+      cls: "ki-z-chat-icon-btn",
+      text: "\u21BB Status",
+      attr: { type: "button", title: "S25-NPU & PC-Router neu pr\xFCfen" }
+    });
+    refreshBtn.addEventListener("click", () => {
+      void this.refreshProbes(true);
+    });
+    this.cardsEl = root.createDiv({ cls: "ki-z-dash-cards" });
+    const runSec = root.createDiv({ cls: "ki-z-dash-section" });
+    runSec.createEl("h5", { cls: "ki-z-dash-sec-title", text: "\u{1F504} Laufende Prozesse & Aufgaben" });
+    this.runningListEl = runSec.createDiv({ cls: "ki-z-dash-list" });
+    const histSec = root.createDiv({ cls: "ki-z-dash-section" });
+    const histHead = histSec.createDiv({ cls: "ki-z-dash-sec-head" });
+    histHead.createEl("h5", { cls: "ki-z-dash-sec-title", text: "\u2705 Letzte abgeschlossene Aufgaben" });
+    const clearBtn = histHead.createEl("button", {
+      cls: "ki-z-chat-mini-btn",
+      text: "\u{1F5D1}\uFE0F Verlauf leeren",
+      attr: { type: "button" }
+    });
+    clearBtn.addEventListener("click", () => {
+      this.host.activity.clearHistory();
+    });
+    this.historyListEl = histSec.createDiv({ cls: "ki-z-dash-list" });
+  }
+  async refreshProbes(notify) {
+    try {
+      const res = await this.host.probeAllStatuses();
+      this.renderCards();
+      if (notify) {
+        new import_obsidian3.Notice(
+          "Dashboard aktualisiert: " + (res.npu.ok ? "S25-NPU online" : "S25-NPU offline") + " \xB7 " + (res.router.reachable ? "PC-Router online" : "Mobil/Direktmodus")
+        );
+      }
+    } catch {
+      this.renderCards();
+    }
+  }
+  refreshLiveSections() {
+    this.renderCards();
+    this.renderRunning();
+    this.renderHistory();
+    if (this.host.activity.running().length > 0) {
+      this.ensureTimer();
+    } else {
+      this.stopTimer();
+    }
+  }
+  ensureTimer() {
+    if (this.tickTimer !== null) return;
+    this.tickTimer = window.setInterval(() => {
+      if (this.host.activity.running().length === 0) {
+        this.stopTimer();
+        return;
+      }
+      this.renderRunning();
+    }, 1e3);
+  }
+  stopTimer() {
+    if (this.tickTimer !== null) {
+      window.clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+  renderCards() {
+    const el = this.cardsEl;
+    if (!el) return;
+    el.empty();
+    const stats = this.host.activity.stats();
+    const npu = this.host.lastNpuStatus;
+    const router = this.host.lastRouterHealth;
+    const npuCard = el.createDiv({ cls: "ki-z-dash-card" + (npu?.ok ? " is-ok" : "") });
+    npuCard.createDiv({ cls: "ki-z-dash-card-title", text: "\u{1F9E0} Lokale S25-NPU" });
+    const npuState = npu ? npu.ok ? "\u{1F7E2} Online" : "\u{1F534} Offline" : this.host.settings.localNpuEnabled ? "\u26AA Wird gepr\xFCft\u2026" : "\u26AA Ausgeschaltet";
+    npuCard.createDiv({ cls: "ki-z-dash-card-main", text: npuState });
+    const modelName = npu?.activeModel || npu?.models?.[0] || this.host.settings.localNpuModel || "Auto (/v1/models)";
+    npuCard.createDiv({ cls: "ki-z-dash-card-sub", text: "Modell: " + modelName });
+    npuCard.createDiv({
+      cls: "ki-z-dash-card-sub",
+      text: "Laufend: " + stats.runningNpu + " \xB7 Erledigt: " + stats.completedNpu
+    });
+    const chatCard = el.createDiv({ cls: "ki-z-dash-card" + (stats.runningChat > 0 ? " is-busy" : "") });
+    chatCard.createDiv({ cls: "ki-z-dash-card-title", text: "\u{1F4AC} Multi-KI Chatfenster" });
+    chatCard.createDiv({
+      cls: "ki-z-dash-card-main",
+      text: stats.runningChat > 0 ? "\u{1F504} " + stats.runningChat + " aktiv" : "\u{1F7E2} Bereit"
+    });
+    chatCard.createDiv({
+      cls: "ki-z-dash-card-sub",
+      text: "Aktive KI: " + getChatTarget(this.host.activeChatTarget).shortLabel
+    });
+    chatCard.createDiv({
+      cls: "ki-z-dash-card-sub",
+      text: "Antworten in Sitzung: " + stats.completedChat
+    });
+    const routerCard = el.createDiv({ cls: "ki-z-dash-card" + (router?.reachable ? " is-ok" : "") });
+    routerCard.createDiv({ cls: "ki-z-dash-card-title", text: "\u{1F310} PC-Router (:4310)" });
+    if (this.host.settings.executionMode === "direct" || import_obsidian3.Platform.isMobile && !router?.reachable) {
+      routerCard.createDiv({ cls: "ki-z-dash-card-main", text: "\u{1F4F1} Mobil / Direktmodus" });
+      routerCard.createDiv({ cls: "ki-z-dash-card-sub", text: "L\xE4uft eigenst\xE4ndig ohne PC-Router" });
+    } else if (router?.reachable) {
+      const readyCloud = Object.entries(router.agents).filter(([k, v]) => k !== "local" && v.configured).map(([k]) => k);
+      routerCard.createDiv({ cls: "ki-z-dash-card-main", text: "\u{1F7E2} Online" });
+      routerCard.createDiv({
+        cls: "ki-z-dash-card-sub",
+        text: readyCloud.length ? "Bereit: " + readyCloud.join(", ") : "Lokal + free-auto bereit"
+      });
+    } else {
+      routerCard.createDiv({ cls: "ki-z-dash-card-main", text: "\u{1F534} Offline" });
+      routerCard.createDiv({ cls: "ki-z-dash-card-sub", text: "Kein PC-Router erreichbar" });
+    }
+  }
+  renderRunning() {
+    const el = this.runningListEl;
+    if (!el) return;
+    el.empty();
+    const items = this.host.activity.running();
+    if (!items.length) {
+      el.createDiv({ cls: "ki-z-dash-empty", text: "Aktuell laufen keine NPU- oder Chat-Prozesse." });
+      return;
+    }
+    const now = Date.now();
+    for (const item of items) {
+      this.renderRow(el, item, formatElapsed(now - item.startedAt), true);
+    }
+  }
+  renderHistory() {
+    const el = this.historyListEl;
+    if (!el) return;
+    el.empty();
+    const items = this.host.activity.history();
+    if (!items.length) {
+      el.createDiv({ cls: "ki-z-dash-empty", text: "Noch keine abgeschlossenen Aufgaben in dieser Sitzung." });
+      return;
+    }
+    for (const item of items) {
+      const dur = typeof item.durationMs === "number" ? formatElapsed(item.durationMs) : "\u2014";
+      this.renderRow(el, item, dur, false);
+    }
+  }
+  renderRow(parent, item, durationLabel, isRunning) {
+    const row = parent.createDiv({
+      cls: "ki-z-dash-row" + (isRunning ? " is-running" : item.status === "error" ? " is-error" : " is-done")
+    });
+    const top = row.createDiv({ cls: "ki-z-dash-row-top" });
+    top.createSpan({ cls: "ki-z-dash-badge", text: sourceBadgeLabel(item.source) });
+    const aiLabel = item.model ? item.agent + " \xB7 " + item.model : item.agent;
+    top.createSpan({ cls: "ki-z-dash-agent", text: aiLabel });
+    top.createSpan({
+      cls: "ki-z-dash-time",
+      text: isRunning ? "\u23F3 " + durationLabel : formatClockTime(item.finishedAt ?? item.startedAt) + " \xB7 " + durationLabel + (item.status === "error" ? " \xB7 \u274C Fehler" : " \xB7 \u2705 OK")
+    });
+    row.createDiv({ cls: "ki-z-dash-row-title", text: item.title });
+    if (item.errorMessage) {
+      row.createDiv({ cls: "ki-z-dash-row-err", text: item.errorMessage });
+    }
+  }
+};
+
 // src/main.ts
 var VIEW_TYPE_KI_ZENTRALE = "ki-zentrale-sidebar";
 var EXECUTION_MODES = {
@@ -4118,12 +5184,12 @@ function cleanFolder(input) {
   if (parts.some((p) => !p || p === "." || p === ".." || p.startsWith(".") || /[\[\]#^:*?"<>|]/.test(p))) {
     throw new Error("Ung\xFCltiger Ordner. Verwende einen relativen, sichtbaren Vault-Ordner.");
   }
-  return (0, import_obsidian2.normalizePath)(value);
+  return (0, import_obsidian4.normalizePath)(value);
 }
 function splitNote(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.replace(/^\uFEFF/, ""));
   if (!m) return { meta: {}, body: text };
-  const parsed = (0, import_obsidian2.parseYaml)(m[1]);
+  const parsed = (0, import_obsidian4.parseYaml)(m[1]);
   return {
     meta: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {},
     body: text.replace(/^\uFEFF/, "").slice(m[0].length).trim()
@@ -4151,7 +5217,7 @@ function newId(text) {
 function inFolder2(path, folder) {
   return path === folder || path.startsWith(folder + "/");
 }
-var KIZentralePlugin = class extends import_obsidian2.Plugin {
+var KIZentralePlugin = class extends import_obsidian4.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
@@ -4163,12 +5229,17 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     /** v1.5.0: Statuszeile der letzten Werkzeug-Nutzung (z. B. "🔍 Gelesen: Start.md"). */
     this.vaultToolStatus = "";
     this.vaultToolProgress = null;
+    this.activity = new ActivityTracker();
+    this.chatMessages = [];
+    this.activeChatTarget = "auto";
+    this.lastNpuStatus = null;
+    this.lastRouterHealth = null;
     this.httpPost = async (url, headers, body) => {
-      const res = await (0, import_obsidian2.requestUrl)({ url, method: "POST", headers, body, contentType: "application/json", throw: false });
+      const res = await (0, import_obsidian4.requestUrl)({ url, method: "POST", headers, body, contentType: "application/json", throw: false });
       return { status: res.status, text: res.text };
     };
     this.httpGet = async (url, headers) => {
-      const res = await (0, import_obsidian2.requestUrl)({ url, method: "GET", headers, throw: false });
+      const res = await (0, import_obsidian4.requestUrl)({ url, method: "GET", headers, throw: false });
       return { status: res.status, text: res.text };
     };
   }
@@ -4203,8 +5274,16 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     if (!isAgent(this.settings.defaultAgent)) this.settings.defaultAgent = DEFAULTS.defaultAgent;
     if (!isExecutionMode(this.settings.executionMode)) this.settings.executionMode = DEFAULTS.executionMode;
     this.registerView(VIEW_TYPE_KI_ZENTRALE, (leaf) => new KIZentraleSidebarView(leaf, this));
+    this.registerView(VIEW_TYPE_MULTI_AI_CHAT, (leaf) => new MultiAiChatView(leaf, this));
+    this.registerView(VIEW_TYPE_LIVE_DASHBOARD, (leaf) => new LiveDashboardView(leaf, this));
     this.addRibbonIcon("cpu", "KI-Zentrale: Rechter Reiter (S25 NPU)", () => {
       void this.activateSidebarView(true);
+    });
+    this.addRibbonIcon("message-square", "KI-Zentrale: Multi-KI Chatfenster \xF6ffnen", () => {
+      void this.activateMultiAiChatView(true);
+    });
+    this.addRibbonIcon("activity", "KI-Zentrale: Live-Dashboard (NPU & Chat)", () => {
+      void this.activateLiveDashboardView(true);
     });
     this.addRibbonIcon("send", "KI-Zentrale: Auftrag senden", () => {
       void this.openComposer();
@@ -4214,6 +5293,20 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       name: "KI-Zentrale (Rechter Reiter) \xF6ffnen",
       callback: () => {
         void this.activateSidebarView(true);
+      }
+    });
+    this.addCommand({
+      id: "open-multi-ai-chat",
+      name: "Multi-KI Chatfenster \xF6ffnen",
+      callback: () => {
+        void this.activateMultiAiChatView(true);
+      }
+    });
+    this.addCommand({
+      id: "open-live-dashboard",
+      name: "\u{1F4CA} Live-Dashboard (NPU & Chat) \xF6ffnen",
+      callback: () => {
+        void this.activateLiveDashboardView(true);
       }
     });
     this.addCommand({
@@ -4291,11 +5384,11 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       }
     });
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
-      if (file instanceof import_obsidian2.TFile && file.extension === "md") this.lastMarkdownFile = file;
+      if (file instanceof import_obsidian4.TFile && file.extension === "md") this.lastMarkdownFile = file;
     }));
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
       const view = leaf?.view;
-      if (view instanceof import_obsidian2.MarkdownView && view.file) this.lastMarkdownFile = view.file;
+      if (view instanceof import_obsidian4.MarkdownView && view.file) this.lastMarkdownFile = view.file;
     }));
     this.app.workspace.onLayoutReady(() => {
       void this.activateSidebarView(false);
@@ -4357,20 +5450,20 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       current = current ? current + "/" + part : part;
       const existing = this.app.vault.getAbstractFileByPath(current);
       if (existing) {
-        if (!(existing instanceof import_obsidian2.TFolder)) throw new Error(current + " ist kein Ordner.");
+        if (!(existing instanceof import_obsidian4.TFolder)) throw new Error(current + " ist kein Ordner.");
         continue;
       }
       try {
         await this.app.vault.createFolder(current);
       } catch (e) {
-        if (!(this.app.vault.getAbstractFileByPath(current) instanceof import_obsidian2.TFolder)) throw e;
+        if (!(this.app.vault.getAbstractFileByPath(current) instanceof import_obsidian4.TFolder)) throw e;
       }
     }
   }
   async createNote(folder, id, content) {
     await this.ensureFolder(folder);
     for (let i = 0; i < 100; i++) {
-      const path = (0, import_obsidian2.normalizePath)(folder + "/" + id + (i ? "-" + i : "") + ".md");
+      const path = (0, import_obsidian4.normalizePath)(folder + "/" + id + (i ? "-" + i : "") + ".md");
       if (!this.app.vault.getAbstractFileByPath(path) && !await this.app.vault.adapter.exists(path)) {
         return await this.app.vault.create(path, content);
       }
@@ -4379,7 +5472,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
   }
   async captureSource() {
     const active = this.app.workspace.activeEditor;
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian2.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
     const file = active?.file ?? view?.file ?? this.app.workspace.getActiveFile();
     if (!file || file.extension !== "md") return { file: null, selection: "", content: "" };
     const editor = active?.file?.path === file.path ? active.editor : view?.file?.path === file.path ? view.editor : void 0;
@@ -4391,7 +5484,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     try {
       new TaskModal(this.app, this, await this.captureSource(), preset).open();
     } catch (e) {
-      new import_obsidian2.Notice("KI-Zentrale: " + message(e));
+      new import_obsidian4.Notice("KI-Zentrale: " + message(e));
     }
   }
   allTextPrivate(text, path = "") {
@@ -4453,13 +5546,13 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
   async resend(file) {
     try {
       if (this.active.has(file.path)) {
-        new import_obsidian2.Notice("Dieser Auftrag wird bereits gesendet.");
+        new import_obsidian4.Notice("Dieser Auftrag wird bereits gesendet.");
         return;
       }
       const text = await this.app.vault.read(file);
       const { meta, body } = splitNote(text);
       if (meta.type !== "task" || !["queued", "running", "error"].includes(String(meta.status))) {
-        new import_obsidian2.Notice("Diese Notiz ist kein wartender Auftrag.");
+        new import_obsidian4.Notice("Diese Notiz ist kein wartender Auftrag.");
         return;
       }
       const requested = meta.provider ?? meta.requested_agent ?? meta.agent;
@@ -4470,7 +5563,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       if (sourceTarget) {
         sourcePath = sourceTarget.endsWith(".md") ? sourceTarget : sourceTarget + ".md";
         const src = this.app.vault.getAbstractFileByPath(sourcePath);
-        if (src instanceof import_obsidian2.TFile) sourcePrivate = this.allTextPrivate(await this.app.vault.read(src), src.path);
+        if (src instanceof import_obsidian4.TFile) sourcePrivate = this.allTextPrivate(await this.app.vault.read(src), src.path);
       }
       const isPrivate = this.allTextPrivate(text, file.path) || sourcePrivate || isPrivatePath(this.settings.runsFolder);
       await this.dispatch(file, {
@@ -4484,7 +5577,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
         ...typeof meta.model === "string" && meta.model.trim() && !isPrivate ? { model: meta.model.trim() } : {}
       }, cleanFolder(this.settings.runsFolder));
     } catch (e) {
-      new import_obsidian2.Notice("KI-Zentrale: " + message(e));
+      new import_obsidian4.Notice("KI-Zentrale: " + message(e));
     }
   }
   async dispatch(file, task, runs) {
@@ -4495,7 +5588,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       try {
         if (task.isPrivate && !isPrivatePath(file.path)) {
           await this.ensureFolder("80_Private/01_Inbox");
-          const target = (0, import_obsidian2.normalizePath)("80_Private/01_Inbox/" + newId("privater-auftrag") + ".md");
+          const target = (0, import_obsidian4.normalizePath)("80_Private/01_Inbox/" + newId("privater-auftrag") + ".md");
           await this.app.fileManager.renameFile(file, target);
         }
         await this.app.fileManager.processFrontMatter(file, (fm) => {
@@ -4507,7 +5600,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
           delete fm.last_error;
         });
       } catch (e) {
-        new import_obsidian2.Notice("KI-Zentrale: Auftrag gespeichert, Status konnte nicht ge\xE4ndert werden: " + message(e));
+        new import_obsidian4.Notice("KI-Zentrale: Auftrag gespeichert, Status konnte nicht ge\xE4ndert werden: " + message(e));
         return;
       }
       try {
@@ -4539,11 +5632,11 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
           fm.result = link(result);
           delete fm.last_error;
         });
-        new import_obsidian2.Notice("KI-Zentrale: Ergebnis gespeichert und bereit zur Pr\xFCfung.");
+        new import_obsidian4.Notice("KI-Zentrale: Ergebnis gespeichert und bereit zur Pr\xFCfung.");
         await this.app.workspace.getLeaf(false).openFile(result);
       } catch (e) {
         if (resultCreated) {
-          new import_obsidian2.Notice("KI-Zentrale: Das Ergebnis wurde gespeichert, aber die Aktualisierung ist unvollst\xE4ndig: " + message(e), 1e4);
+          new import_obsidian4.Notice("KI-Zentrale: Das Ergebnis wurde gespeichert, aber die Aktualisierung ist unvollst\xE4ndig: " + message(e), 1e4);
           return;
         }
         try {
@@ -4554,9 +5647,9 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
         } catch {
         }
         if (e instanceof PrivateBlockedError) {
-          new import_obsidian2.Notice(PRIVATE_DIRECT_NOTICE, 12e3);
+          new import_obsidian4.Notice(PRIVATE_DIRECT_NOTICE, 12e3);
         } else {
-          new import_obsidian2.Notice("KI-Zentrale: Auftrag bleibt gespeichert unter " + file.path + ". Er kann mit \u201EGespeicherten Auftrag senden\u201C erneut gesendet werden.\n" + message(e), 1e4);
+          new import_obsidian4.Notice("KI-Zentrale: Auftrag bleibt gespeichert unter " + file.path + ". Er kann mit \u201EGespeicherten Auftrag senden\u201C erneut gesendet werden.\n" + message(e), 1e4);
         }
       }
     } finally {
@@ -4578,7 +5671,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     if (this.allTextPrivate(await this.app.vault.read(file), file.path)) return true;
     if (task.sourcePath) {
       const src = this.app.vault.getAbstractFileByPath(task.sourcePath);
-      if (src instanceof import_obsidian2.TFile && this.allTextPrivate(await this.app.vault.read(src), src.path)) return true;
+      if (src instanceof import_obsidian4.TFile && this.allTextPrivate(await this.app.vault.read(src), src.path)) return true;
     }
     return false;
   }
@@ -4612,17 +5705,271 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     this.settings.localNpuEnabled = value;
     await this.saveSettings();
     this.refreshSidebarViews();
-    new import_obsidian2.Notice(
+    new import_obsidian4.Notice(
       value ? "\u26A1 S25 NPU (MobiInfer): AKTIV (" + this.settings.localNpuUrl + ")" : "S25 NPU (MobiInfer): AUS \u2013 Standard-Routing aktiv."
     );
     return value;
   }
   async checkLocalNpuStatus(notify = false) {
     const st = await testLocalNpu(this.localNpuConfig(), this.httpGet);
+    this.lastNpuStatus = st;
     if (notify) {
-      new import_obsidian2.Notice(formatLocalNpuStatusBadge(st), st.ok ? 6e3 : 1e4);
+      new import_obsidian4.Notice(formatLocalNpuStatusBadge(st), st.ok ? 6e3 : 1e4);
     }
     return st;
+  }
+  async activateMultiAiChatView(reveal = true) {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_MULTI_AI_CHAT)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getLeaf(false);
+      await leaf.setViewState({ type: VIEW_TYPE_MULTI_AI_CHAT, active: reveal });
+    }
+    if (reveal) workspace.revealLeaf(leaf);
+  }
+  async activateLiveDashboardView(reveal = true) {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_LIVE_DASHBOARD)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getRightLeaf(false) ?? workspace.getLeaf(false);
+      await leaf.setViewState({ type: VIEW_TYPE_LIVE_DASHBOARD, active: reveal });
+    }
+    if (reveal) workspace.revealLeaf(leaf);
+  }
+  getDirectConfiguredIds() {
+    return configuredFreeProviders(this.directConfig()).map((p) => p.id);
+  }
+  async getActiveChatNote() {
+    const note2 = await this.getSidebarNote();
+    if (!note2) return null;
+    return {
+      title: note2.file.basename,
+      path: note2.file.path,
+      content: note2.content
+    };
+  }
+  async probeRouterHealth() {
+    const checkedAt = Date.now();
+    if (this.settings.executionMode === "direct") {
+      const snap = {
+        reachable: false,
+        agents: {},
+        freeAutoConfigured: [],
+        error: "Direktmodus aktiv",
+        checkedAt
+      };
+      this.lastRouterHealth = snap;
+      return snap;
+    }
+    try {
+      const url = normalizeRouterUrl(this.settings.routerUrl) + "/health";
+      const headers = {};
+      if (this.settings.routerToken.trim()) headers.Authorization = "Bearer " + this.settings.routerToken.trim();
+      let timer;
+      try {
+        const req = this.httpGet(url, headers);
+        const timeout = new Promise((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error("Timeout")), 2500);
+        });
+        const res = await Promise.race([req, timeout]);
+        if (res.status < 200 || res.status >= 300) {
+          const snap2 = {
+            reachable: false,
+            agents: {},
+            freeAutoConfigured: [],
+            error: "HTTP " + res.status,
+            checkedAt
+          };
+          this.lastRouterHealth = snap2;
+          return snap2;
+        }
+        const snap = parseRouterHealth(res.text, checkedAt);
+        this.lastRouterHealth = snap;
+        return snap;
+      } finally {
+        if (timer !== void 0) window.clearTimeout(timer);
+      }
+    } catch (e) {
+      const snap = {
+        reachable: false,
+        agents: {},
+        freeAutoConfigured: [],
+        error: message(e),
+        checkedAt
+      };
+      this.lastRouterHealth = snap;
+      return snap;
+    }
+  }
+  async probeAllStatuses() {
+    const [npu, router] = await Promise.all([
+      this.checkLocalNpuStatus(false),
+      this.probeRouterHealth()
+    ]);
+    return { npu, router, directConfiguredIds: this.getDirectConfiguredIds() };
+  }
+  async trackedLocalNpu(prompt, context, source, title, modelOverride) {
+    const actId = this.activity.start({
+      source,
+      agent: "local-npu",
+      model: modelOverride || this.settings.localNpuModel || void 0,
+      via: "local-npu",
+      title
+    });
+    try {
+      const got = await callLocalNpu(prompt, context, this.localNpuConfig(), this.httpPost, this.httpGet, modelOverride);
+      this.activity.finish(actId, { agent: "local-npu", model: got.model, via: "local-npu" });
+      return got;
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+  async trackedRouter(req, source, title) {
+    const actId = this.activity.start({
+      source,
+      agent: req.provider ?? req.agent,
+      model: req.model,
+      via: "router",
+      title
+    });
+    try {
+      const res = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      this.activity.finish(actId, { agent: res.provider || res.agent, model: res.model, via: "router" });
+      return res;
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+  async runMultiAiChatTurn(input) {
+    const started = Date.now();
+    const activeNote = input.attachActiveNote ? await this.getActiveChatNote() : null;
+    const isPrivate = this.settings.privateOfflineMode || containsPrivateMarker(input.prompt) || (activeNote ? this.allTextPrivate(activeNote.content, activeNote.path) : false);
+    const now = Date.now();
+    const stale = !this.lastNpuStatus || !this.lastRouterHealth || now - this.lastRouterHealth.checkedAt > 3e4;
+    if (stale) {
+      await this.probeAllStatuses();
+    }
+    const plan = planMultiAiRoute(input.targetId, {
+      npuOnline: Boolean(this.lastNpuStatus?.ok),
+      npuEnabled: this.settings.localNpuEnabled,
+      router: this.lastRouterHealth,
+      directConfiguredIds: this.getDirectConfiguredIds(),
+      executionMode: this.settings.executionMode,
+      isMobile: import_obsidian4.Platform.isMobile,
+      isPrivate
+    });
+    if (plan.route === "unavailable") {
+      return {
+        id: "n-" + Date.now().toString(36),
+        role: "notice",
+        content: plan.notice || "Diese KI ist aktuell nicht konfiguriert.",
+        createdAt: Date.now(),
+        fallbackTarget: plan.fallbackTarget
+      };
+    }
+    const priorHistory = this.chatMessages.length > 0 && this.chatMessages[this.chatMessages.length - 1].role === "user" ? this.chatMessages.slice(0, -1) : this.chatMessages.slice();
+    const actId = this.activity.start({
+      source: "multi-ai-chat",
+      agent: plan.route === "local-npu" ? "local-npu" : plan.routerAgent || plan.directProvider || input.targetId,
+      via: plan.route,
+      title: input.prompt
+    });
+    try {
+      if (plan.route === "local-npu") {
+        const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
+        const got2 = await callLocalNpuMessages(msgs, this.localNpuConfig(), this.httpPost, this.httpGet);
+        this.activity.finish(actId, { agent: "local-npu", model: got2.model, via: "local-npu" });
+        return {
+          id: "a-" + Date.now().toString(36),
+          role: "assistant",
+          content: got2.result,
+          createdAt: Date.now(),
+          targetId: input.targetId,
+          provider: "local-npu",
+          model: got2.model,
+          via: "local-npu",
+          durationMs: Date.now() - started,
+          isPrivate
+        };
+      }
+      if (plan.route === "direct") {
+        const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
+        const got2 = await callDirectMessages(plan.directProvider || "free-auto", msgs, this.directConfig(), this.httpPost);
+        this.activity.finish(actId, { agent: got2.provider, model: got2.model, via: "direct" });
+        return {
+          id: "a-" + Date.now().toString(36),
+          role: "assistant",
+          content: got2.result,
+          createdAt: Date.now(),
+          targetId: input.targetId,
+          provider: got2.provider,
+          model: got2.model,
+          via: "direct",
+          durationMs: Date.now() - started,
+          isPrivate: false
+        };
+      }
+      const routerAgent = plan.routerAgent || "free-auto";
+      const routerPrompt = buildRouterPromptFromHistory(priorHistory, input.prompt);
+      const req = {
+        id: newId("chat-" + routerAgent),
+        agent: routerAgent,
+        provider: routerAgent,
+        prompt: routerPrompt,
+        context: activeNote ? activeNote.content.slice(0, 8e3) : "",
+        isPrivate,
+        sourcePath: activeNote?.path ?? ""
+      };
+      const got = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      this.activity.finish(actId, { agent: got.provider || got.agent, model: got.model, via: "router" });
+      return {
+        id: "a-" + Date.now().toString(36),
+        role: "assistant",
+        content: got.result,
+        createdAt: Date.now(),
+        targetId: input.targetId,
+        provider: got.provider || got.agent,
+        model: got.model,
+        via: "router",
+        durationMs: Date.now() - started,
+        isPrivate: got.isPrivate
+      };
+    } catch (e) {
+      this.activity.fail(actId, message(e));
+      throw e;
+    }
+  }
+  async saveMultiAiChatTranscript(messages) {
+    const firstUser = messages.find((m) => m.role === "user")?.content || "Multi-KI Chat";
+    const shortTitle = firstUser.replace(/\s+/g, " ").trim().slice(0, 60);
+    const attached = messages.map((m) => m.attachedNote).filter((x) => Boolean(x));
+    const md = formatChatTranscriptMarkdown(messages, {
+      title: shortTitle,
+      createdAt: /* @__PURE__ */ new Date(),
+      attachedNotes: attached
+    });
+    const hasChatsFolder = this.app.vault.getAbstractFileByPath("Chats") instanceof import_obsidian4.TFolder;
+    const folder = hasChatsFolder ? "Chats" : cleanFolder(this.settings.runsFolder);
+    const created = await this.createNote(folder, newId("multi-ki-chat"), md);
+    await this.app.workspace.getLeaf(false).openFile(created);
+    new import_obsidian4.Notice("Multi-KI Chat gespeichert unter " + created.path);
+    return created;
+  }
+  async appendChatMessageToActiveOrNewNote(content, agentLabel) {
+    const active = await this.getSidebarNote();
+    const block = "\n\n## " + agentLabel + " (" + (/* @__PURE__ */ new Date()).toISOString().slice(0, 16).replace("T", " ") + ")\n\n" + content.trim();
+    if (active) {
+      await this.app.vault.process(active.file, (data) => appendToNote(data, block));
+      new import_obsidian4.Notice("Antwort an " + active.file.path + " angeh\xE4ngt.");
+      return active.file;
+    }
+    const folder = cleanFolder(this.settings.runsFolder);
+    const created = await this.createNote(folder, newId("chat-antwort"), "# KI-Antwort (" + agentLabel + ")\n" + block + "\n");
+    await this.app.workspace.getLeaf(false).openFile(created);
+    new import_obsidian4.Notice("Neue Notiz erstellt: " + created.path);
+    return created;
   }
   async openPluginSettings() {
     const settingApi = this.app.setting;
@@ -4632,7 +5979,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     }
   }
   async executeLocalNpu(task, isPrivate) {
-    const got = await callLocalNpu(task.prompt, task.context, this.localNpuConfig(), this.httpPost, this.httpGet, task.model);
+    const got = await this.trackedLocalNpu(task.prompt, task.context, "local-npu", task.prompt, task.model);
     return {
       status: "review",
       agent: "local-npu",
@@ -4671,7 +6018,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       return await this.runPrivateOnly(prompt, context, source.file?.path ?? "", started);
     }
     if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, false)) {
-      const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+      const got = await this.trackedLocalNpu(prompt, context, "local-npu", prompt);
       return {
         result: got.result,
         provider: "local-npu",
@@ -4706,7 +6053,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       sourcePath: source.file?.path ?? ""
     };
     try {
-      const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      const r = await this.trackedRouter(req, "router", prompt);
       return {
         result: r.result,
         provider: r.provider,
@@ -4719,7 +6066,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     } catch (e) {
       if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
       if (shouldRouteToLocalNpu(npuCfg, isPrivate, target, mode, true)) {
-        const got = await callLocalNpu(prompt, context, npuCfg, this.httpPost, this.httpGet);
+        const got = await this.trackedLocalNpu(prompt, context, "local-npu", prompt);
         return {
           result: got.result,
           provider: "local-npu",
@@ -4752,12 +6099,12 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const plan = planPrivateRoute({
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (plan === "local-npu") {
       let got;
       try {
-        got = await callLocalNpu(prompt, context, this.localNpuConfig(), this.httpPost, this.httpGet);
+        got = await this.trackedLocalNpu(prompt, context, "local-npu", "\u{1F512} " + prompt);
       } catch (e) {
         throw new PrivateOfflineBlockedError(message(e));
       }
@@ -4773,7 +6120,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     }
     if (plan === "router-local") {
       try {
-        const r = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, {
+        const r = await this.trackedRouter({
           id: newId(prompt),
           agent: "local",
           provider: "local",
@@ -4781,7 +6128,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
           context,
           isPrivate: true,
           sourcePath
-        });
+        }, "router", "\u{1F512} " + prompt);
         return {
           result: r.result,
           provider: r.provider,
@@ -4805,17 +6152,17 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     this.settings.vaultToolsEnabled = value;
     await this.saveSettings();
     this.refreshSidebarViews();
-    new import_obsidian2.Notice(value ? "\u{1F9F0} Vault-Tools AN: Die KI darf Notizen auflisten, suchen und lesen. \xC4nderungen werden nur als Vorschlag angezeigt und erst nach \u2705 \xDCbernehmen geschrieben." : "\u{1F9F0} Vault-Tools AUS.");
+    new import_obsidian4.Notice(value ? "\u{1F9F0} Vault-Tools AN: Die KI darf Notizen auflisten, suchen und lesen. \xC4nderungen werden nur als Vorschlag angezeigt und erst nach \u2705 \xDCbernehmen geschrieben." : "\u{1F9F0} Vault-Tools AUS.");
     return value;
   }
   vaultToolHost() {
     const vault = this.app.vault;
     return {
       listMarkdownPaths: () => vault.getMarkdownFiles().map((f) => f.path),
-      exists: (path) => vault.getAbstractFileByPath(path) instanceof import_obsidian2.TFile,
+      exists: (path) => vault.getAbstractFileByPath(path) instanceof import_obsidian4.TFile,
       read: async (path) => {
         const f = vault.getAbstractFileByPath(path);
-        if (!(f instanceof import_obsidian2.TFile)) throw new Error("Notiz nicht gefunden: " + path);
+        if (!(f instanceof import_obsidian4.TFile)) throw new Error("Notiz nicht gefunden: " + path);
         return await vault.read(f);
       }
     };
@@ -4954,7 +6301,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const mode = this.settings.executionMode;
     const routes = [];
     if (isPrivate) {
-      const plan = planPrivateRoute({ npuEnabled: this.settings.localNpuEnabled, executionMode: mode, isMobile: import_obsidian2.Platform.isMobile });
+      const plan = planPrivateRoute({ npuEnabled: this.settings.localNpuEnabled, executionMode: mode, isMobile: import_obsidian4.Platform.isMobile });
       if (plan === "blocked") throw new PrivateOfflineBlockedError();
       routes.push(plan);
     } else if (shouldRouteToLocalNpu(npuCfg, false, target, mode, false)) {
@@ -5030,7 +6377,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     if (!p) throw new Error("Vorschlag nicht gefunden.");
     const path = normalizeNotePath(p.path);
     const existing = this.app.vault.getAbstractFileByPath(path);
-    const exists = existing instanceof import_obsidian2.TFile;
+    const exists = existing instanceof import_obsidian4.TFile;
     const current = exists ? await this.app.vault.read(existing) : null;
     const plan = planApprovedWrite(p, { exists, current });
     if (plan.kind === "create") {
@@ -5044,7 +6391,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       await this.app.vault.modify(existing, plan.content);
     }
     p.status = "applied";
-    new import_obsidian2.Notice("KI-Zentrale: " + WRITE_ACTION_BADGE[p.action] + " \xFCbernommen \u2013 " + path);
+    new import_obsidian4.Notice("KI-Zentrale: " + WRITE_ACTION_BADGE[p.action] + " \xFCbernommen \u2013 " + path);
   }
   discardVaultProposal(id) {
     const p = this.vaultProposals.find((x) => x.id === id);
@@ -5068,7 +6415,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     this.settings.privateOfflineMode = value;
     await this.saveSettings();
     this.refreshSidebarViews();
-    new import_obsidian2.Notice(value ? "\u{1F512} #privat-Offline-Modus AKTIV: Alles aus dem rechten Reiter bleibt lokal (S25-NPU / PC-Ollama), nie Cloud." : "\u{1F513} #privat-Offline-Modus aus: Standard-Routing aktiv.");
+    new import_obsidian4.Notice(value ? "\u{1F512} #privat-Offline-Modus AKTIV: Alles aus dem rechten Reiter bleibt lokal (S25-NPU / PC-Ollama), nie Cloud." : "\u{1F513} #privat-Offline-Modus aus: Standard-Routing aktiv.");
     return value;
   }
   /** Liefert die zuletzt aktive Markdown-Notiz samt aktuellem Inhalt (auch ungespeicherte Editor-Änderungen). */
@@ -5076,17 +6423,17 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const active = this.app.workspace.getActiveFile();
     let file = active && active.extension === "md" ? active : null;
     if (!file) {
-      const view = this.app.workspace.getActiveViewOfType(import_obsidian2.MarkdownView);
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
       if (view?.file) file = view.file;
     }
-    if (!file && this.lastMarkdownFile && this.app.vault.getAbstractFileByPath(this.lastMarkdownFile.path) instanceof import_obsidian2.TFile) {
+    if (!file && this.lastMarkdownFile && this.app.vault.getAbstractFileByPath(this.lastMarkdownFile.path) instanceof import_obsidian4.TFile) {
       file = this.lastMarkdownFile;
     }
     if (!file) return null;
     let content = await this.app.vault.read(file);
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const v = leaf.view;
-      if (v instanceof import_obsidian2.MarkdownView && v.file?.path === file.path) {
+      if (v instanceof import_obsidian4.MarkdownView && v.file?.path === file.path) {
         const val = v.editor?.getValue();
         if (typeof val === "string" && val.length) content = val;
         break;
@@ -5121,7 +6468,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     if (action.id === "status-terms") {
       const manifestRaw = await this.readAdapterText(RESOJOT_MANIFEST_PATH);
       const communityRaw = await this.readAdapterText(RESOJOT_COMMUNITY_PLUGINS_PATH);
-      const status = describeResojotStatus({ manifestRaw, communityRaw, isMobile: import_obsidian2.Platform.isMobile });
+      const status = describeResojotStatus({ manifestRaw, communityRaw, isMobile: import_obsidian4.Platform.isMobile });
       const files = this.app.vault.getMarkdownFiles();
       const notes = [];
       for (const file of files) {
@@ -5156,7 +6503,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       notePrivate,
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (route === "blocked") {
       throw new PrivateOfflineBlockedError("Resojot-Aufbereitung bleibt lokal und braucht die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
@@ -5182,7 +6529,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const route = selectLocalSkillRoute({
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (route === "blocked") {
       throw new PrivateOfflineBlockedError("Lokale NPU-Skills ben\xF6tigen die aktive lokale S25-NPU (MobiInfer).");
@@ -5224,7 +6571,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       privateOfflineMode: this.settings.privateOfflineMode,
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (route === "blocked") {
       throw new PrivateOfflineBlockedError("Dieser eigene NPU-Skill bleibt lokal und ben\xF6tigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
@@ -5254,7 +6601,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const route = selectWeeklyReviewRoute({
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (route === "blocked") {
       throw new PrivateOfflineBlockedError("Der Wochenr\xFCckblick bleibt strikt lokal und ben\xF6tigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
@@ -5291,7 +6638,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const route = selectOrphanRadarRoute({
       npuEnabled: this.settings.localNpuEnabled,
       executionMode: this.settings.executionMode,
-      isMobile: import_obsidian2.Platform.isMobile
+      isMobile: import_obsidian4.Platform.isMobile
     });
     if (route === "blocked") {
       throw new PrivateOfflineBlockedError("Das Graph-Waisen-Radar bleibt strikt lokal und ben\xF6tigt die aktive S25-NPU (MobiInfer) oder am PC den lokalen Router.");
@@ -5372,16 +6719,16 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
   }
   async replaceNoteWithResult(path, original, result) {
     const f = this.app.vault.getAbstractFileByPath(path);
-    if (!(f instanceof import_obsidian2.TFile)) throw new Error("Notiz nicht gefunden: " + path);
+    if (!(f instanceof import_obsidian4.TFile)) throw new Error("Notiz nicht gefunden: " + path);
     await this.guardUnchanged(f, original);
     await this.app.vault.modify(f, result.endsWith("\n") ? result : result + "\n");
-    new import_obsidian2.Notice("KI-Zentrale: Aufbereitete Fassung in " + path + " \xFCbernommen.");
+    new import_obsidian4.Notice("KI-Zentrale: Aufbereitete Fassung in " + path + " \xFCbernommen.");
   }
   async appendResultToNote(path, result, underNextSteps) {
     const f = this.app.vault.getAbstractFileByPath(path);
-    if (!(f instanceof import_obsidian2.TFile)) throw new Error("Notiz nicht gefunden: " + path);
+    if (!(f instanceof import_obsidian4.TFile)) throw new Error("Notiz nicht gefunden: " + path);
     await this.app.vault.process(f, (data) => underNextSteps ? appendUnderHeading(data, result, NEXT_STEPS_HEADING) : appendToNote(data, result));
-    new import_obsidian2.Notice("KI-Zentrale: Ergebnis unten an " + path + " angeh\xE4ngt.");
+    new import_obsidian4.Notice("KI-Zentrale: Ergebnis unten an " + path + " angeh\xE4ngt.");
   }
   async saveSidebarResultAsNote(prompt, res) {
     const runs = cleanFolder(this.settings.runsFolder);
@@ -5403,7 +6750,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     const body = "# " + prompt.split(/\r?\n/)[0].replace(/^#+\s*/, "").slice(0, 100) + "\n\n## Auftrag\n" + prompt + "\n\n## Ergebnis\n" + res.result + (sourceLinks ? "\n\n---\nQuelle: " + sourceLinks : "");
     const created = await this.createNote(folder, newId("ergebnis-" + res.provider), note(meta, body));
     await this.app.workspace.getLeaf(false).openFile(created);
-    new import_obsidian2.Notice("KI-Zentrale: Antwort gespeichert unter " + created.path);
+    new import_obsidian4.Notice("KI-Zentrale: Antwort gespeichert unter " + created.path);
     return created;
   }
   async executeDirect(file, task) {
@@ -5444,11 +6791,11 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       return await this.executeDirect(taskFile, task);
     }
     try {
-      return await sendToRouter(this.settings.routerUrl, this.settings.routerToken, task);
+      return await this.trackedRouter(task, "router", task.prompt);
     } catch (e) {
       if (mode !== "auto" || !(e instanceof RouterUnreachableError)) throw e;
       if (shouldRouteToLocalNpu(this.localNpuConfig(), isPrivate, target, mode, true)) {
-        new import_obsidian2.Notice("KI-Zentrale: PC-Router nicht erreichbar \u2013 nutze lokale S25-NPU (MobiInfer).");
+        new import_obsidian4.Notice("KI-Zentrale: PC-Router nicht erreichbar \u2013 nutze lokale S25-NPU (MobiInfer).");
         return await this.executeLocalNpu(task, isPrivate);
       }
       if (!taskFile) throw e;
@@ -5456,7 +6803,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
         if (isPrivate) throw new PrivateBlockedError();
         throw new Error("Der PC-Router ist nicht erreichbar. Der lokale Agent (Ollama) l\xE4uft nur \xFCber den PC; auf dem Handy bitte die S25-NPU (MobiInfer) aktivieren.");
       }
-      new import_obsidian2.Notice("KI-Zentrale: PC-Router nicht erreichbar \u2013 weiche auf Direkt-Modus (Gratis-APIs) aus.");
+      new import_obsidian4.Notice("KI-Zentrale: PC-Router nicht erreichbar \u2013 weiche auf Direkt-Modus (Gratis-APIs) aus.");
       const directTarget = target === "free-auto" || isFreeProviderId(target) ? target : "free-auto";
       return await this.executeDirect(taskFile, { ...task, provider: directTarget });
     }
@@ -5472,7 +6819,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       const target = typeof taskLink === "string" ? /^\[\[([^\]|#]+)/.exec(taskLink)?.[1] : void 0;
       if (target) {
         const task = this.app.vault.getAbstractFileByPath(target.endsWith(".md") ? target : target + ".md");
-        if (task instanceof import_obsidian2.TFile) {
+        if (task instanceof import_obsidian4.TFile) {
           const taskMeta = splitNote(await this.app.vault.read(task)).meta;
           if (taskMeta.type === "task") {
             await this.app.fileManager.processFrontMatter(task, (f) => {
@@ -5481,9 +6828,9 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
           }
         }
       }
-      new import_obsidian2.Notice("KI-Zentrale: Als erledigt markiert.");
+      new import_obsidian4.Notice("KI-Zentrale: Als erledigt markiert.");
     } catch (e) {
-      new import_obsidian2.Notice("KI-Zentrale: " + message(e));
+      new import_obsidian4.Notice("KI-Zentrale: " + message(e));
     }
   }
   async saveSettings() {
@@ -5492,7 +6839,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
   /** Lädt freepool.json live und speichert den Katalog lokal in den Plugin-Daten. */
   async refreshCatalog(notify) {
     try {
-      const res = await (0, import_obsidian2.requestUrl)({ url: FREEPOOL_URL, method: "GET", throw: false });
+      const res = await (0, import_obsidian4.requestUrl)({ url: FREEPOOL_URL, method: "GET", throw: false });
       if (res.status < 200 || res.status >= 300) throw new Error("HTTP " + res.status);
       let data;
       try {
@@ -5506,11 +6853,11 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
       await this.saveSettings();
       if (notify) {
         const k = catalog.counts;
-        new import_obsidian2.Notice("KI-Zentrale: usefree.space-Katalog aktualisiert \u2013 " + k.openAiCompatibleProviders + " OpenAI-kompatible Anbieter, " + k.openAiCompatibleChatModels + " Chat-Modelle (gesamt " + k.freepoolProviders + " Anbieter / " + k.freepoolModels + " Modelle, davon " + k.nonOpenAiProviders + " nicht OpenAI-kompatibel).", 1e4);
+        new import_obsidian4.Notice("KI-Zentrale: usefree.space-Katalog aktualisiert \u2013 " + k.openAiCompatibleProviders + " OpenAI-kompatible Anbieter, " + k.openAiCompatibleChatModels + " Chat-Modelle (gesamt " + k.freepoolProviders + " Anbieter / " + k.freepoolModels + " Modelle, davon " + k.nonOpenAiProviders + " nicht OpenAI-kompatibel).", 1e4);
       }
       return catalog;
     } catch (e) {
-      if (notify) new import_obsidian2.Notice("KI-Zentrale: Katalog konnte nicht aktualisiert werden: " + message(e) + " \u2013 bisheriger Katalog bleibt aktiv.", 1e4);
+      if (notify) new import_obsidian4.Notice("KI-Zentrale: Katalog konnte nicht aktualisiert werden: " + message(e) + " \u2013 bisheriger Katalog bleibt aktiv.", 1e4);
       return null;
     }
   }
@@ -5520,7 +6867,7 @@ var KIZentralePlugin = class extends import_obsidian2.Plugin {
     await this.saveSettings();
   }
 };
-var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
+var KIZentraleSidebarView = class extends import_obsidian4.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -5617,6 +6964,23 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     const root = contentEl.createDiv({ cls: "ki-zentrale-sidebar" });
     const header = root.createDiv({ cls: "ki-zentrale-header" });
     header.createEl("h4", { cls: "ki-zentrale-title", text: "\u26A1 KI-Zentrale" });
+    const quickBar = root.createDiv({ cls: "ki-z-quick-launch" });
+    const openChatBtn = quickBar.createEl("button", {
+      cls: "mod-cta ki-z-quick-btn",
+      text: "\u{1F4AC} Multi-KI Chat",
+      attr: { type: "button", title: "Einheitliches Multi-KI Chatfenster \xF6ffnen" }
+    });
+    openChatBtn.addEventListener("click", () => {
+      void this.plugin.activateMultiAiChatView(true);
+    });
+    const openDashBtn = quickBar.createEl("button", {
+      cls: "ki-z-quick-btn",
+      text: "\u{1F4CA} Live-Dashboard",
+      attr: { type: "button", title: "Laufende NPU- & Chat-Prozesse anzeigen" }
+    });
+    openDashBtn.addEventListener("click", () => {
+      void this.plugin.activateLiveDashboardView(true);
+    });
     const card = root.createDiv({ cls: "ki-zentrale-npu-card" });
     this.npuCardEl = card;
     const row = card.createDiv({ cls: "ki-zentrale-npu-row" });
@@ -5829,7 +7193,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 12e3);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 12e3);
     } finally {
       this.busy = false;
       this.setActionsDisabled(false);
@@ -5861,7 +7225,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
           try {
             await this.plugin.replaceNoteWithResult(res.sourcePath, res.originalContent, res.result);
           } catch (e) {
-            new import_obsidian2.Notice("KI-Zentrale: " + message(e), 1e4);
+            new import_obsidian4.Notice("KI-Zentrale: " + message(e), 1e4);
           } finally {
             applyBtn.disabled = false;
           }
@@ -5874,7 +7238,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       try {
         await this.plugin.appendResultToNote(res.sourcePath, res.result, res.kind === "next");
       } catch (e) {
-        new import_obsidian2.Notice("KI-Zentrale: " + message(e), 1e4);
+        new import_obsidian4.Notice("KI-Zentrale: " + message(e), 1e4);
       } finally {
         appendBtn.disabled = false;
       }
@@ -5886,7 +7250,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
         try {
           await this.plugin.saveSidebarResultAsNote("N\xE4chste Schritte & Zusammenfassung: " + res.noteTitle, res);
         } catch (e) {
-          new import_obsidian2.Notice("KI-Zentrale: " + message(e), 1e4);
+          new import_obsidian4.Notice("KI-Zentrale: " + message(e), 1e4);
         } finally {
           saveBtn.disabled = false;
         }
@@ -5896,9 +7260,9 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(res.result);
-        new import_obsidian2.Notice("Ergebnis in Zwischenablage kopiert.");
+        new import_obsidian4.Notice("Ergebnis in Zwischenablage kopiert.");
       } catch {
-        new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+        new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
       }
     });
   }
@@ -5932,7 +7296,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
         });
         this.customSkillBtnEls.push(btn);
       }
-      if (showNotice) new import_obsidian2.Notice("Eigene NPU-Skills geladen: " + skills.length);
+      if (showNotice) new import_obsidian4.Notice("Eigene NPU-Skills geladen: " + skills.length);
     } catch (e) {
       if (loadId !== this.customSkillsLoadId || host !== this.customSkillsHostEl) return;
       host.empty();
@@ -5978,9 +7342,9 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       if ("proposals" in res && Array.isArray(res.proposals)) {
@@ -5990,7 +7354,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.plugin.vaultToolProgress = null;
       this.busy = false;
@@ -6028,16 +7392,16 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       this.setStatus("\u2713 " + label + " fertig (" + sec + " s)", "ok");
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.busy = false;
       this.setActionsDisabled(false);
@@ -6074,16 +7438,16 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       this.setStatus("\u2713 " + label + " fertig (" + sec + " s)", "ok");
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.busy = false;
       this.setActionsDisabled(false);
@@ -6120,16 +7484,16 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       this.setStatus("\u2713 " + action.label + " fertig (" + sec + " s)", "ok");
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.busy = false;
       this.setActionsDisabled(false);
@@ -6167,9 +7531,9 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       this.renderVaultToolOutcome(res.proposals ?? [], res.toolStatus ?? "");
@@ -6177,7 +7541,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.plugin.vaultToolProgress = null;
       this.busy = false;
@@ -6188,7 +7552,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     if (this.busy || !this.promptEl || !this.resultHostEl) return;
     const prompt = this.promptEl.value.trim();
     if (!prompt) {
-      new import_obsidian2.Notice("Bitte eine Frage oder einen Auftrag eingeben.");
+      new import_obsidian4.Notice("Bitte eine Frage oder einen Auftrag eingeben.");
       this.promptEl.focus();
       return;
     }
@@ -6223,16 +7587,16 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
       copyBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(res.result);
-          new import_obsidian2.Notice("Antwort in Zwischenablage kopiert.");
+          new import_obsidian4.Notice("Antwort in Zwischenablage kopiert.");
         } catch {
-          new import_obsidian2.Notice("Kopieren fehlgeschlagen.");
+          new import_obsidian4.Notice("Kopieren fehlgeschlagen.");
         }
       });
       this.renderVaultToolOutcome(res.proposals ?? [], res.toolStatus ?? "");
     } catch (e) {
       const errText = message(e);
       this.setStatus("\u2717 " + errText, "err");
-      new import_obsidian2.Notice("KI-Zentrale: " + errText, 1e4);
+      new import_obsidian4.Notice("KI-Zentrale: " + errText, 1e4);
     } finally {
       this.plugin.vaultToolProgress = null;
       this.busy = false;
@@ -6283,7 +7647,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
         applyBtn.disabled = false;
         discardBtn.disabled = false;
         state.setText("\u2717 " + message(e));
-        new import_obsidian2.Notice("KI-Zentrale: " + message(e), 1e4);
+        new import_obsidian4.Notice("KI-Zentrale: " + message(e), 1e4);
       }
     });
     discardBtn.addEventListener("click", () => {
@@ -6292,7 +7656,7 @@ var KIZentraleSidebarView = class extends import_obsidian2.ItemView {
     });
   }
 };
-var ConfirmReplaceModal = class extends import_obsidian2.Modal {
+var ConfirmReplaceModal = class extends import_obsidian4.Modal {
   constructor(app, path, onConfirm) {
     super(app);
     this.path = path;
@@ -6303,7 +7667,7 @@ var ConfirmReplaceModal = class extends import_obsidian2.Modal {
     this.contentEl.createEl("p", {
       text: "Der gesamte Inhalt von \u201E" + this.path + "\u201C wird durch die aufbereitete Fassung ersetzt. Du kannst das danach mit Strg+Z im Editor r\xFCckg\xE4ngig machen."
     });
-    new import_obsidian2.Setting(this.contentEl).addButton((b) => b.setButtonText("Abbrechen").onClick(() => this.close())).addButton((b) => b.setButtonText("\xDCbernehmen").setWarning().onClick(async () => {
+    new import_obsidian4.Setting(this.contentEl).addButton((b) => b.setButtonText("Abbrechen").onClick(() => this.close())).addButton((b) => b.setButtonText("\xDCbernehmen").setWarning().onClick(async () => {
       this.close();
       await this.onConfirm();
     }));
@@ -6312,7 +7676,7 @@ var ConfirmReplaceModal = class extends import_obsidian2.Modal {
     this.contentEl.empty();
   }
 };
-var TaskModal = class extends import_obsidian2.Modal {
+var TaskModal = class extends import_obsidian4.Modal {
   constructor(app, plugin, source, preset) {
     super(app);
     this.plugin = plugin;
@@ -6353,11 +7717,11 @@ var TaskModal = class extends import_obsidian2.Modal {
         }
       }
       if (this.model && !(this.model in options)) this.model = "";
-      new import_obsidian2.Setting(modelHost).setName("Modell (optional)").setDesc(isFreeProviderId(this.agent) || this.agent === "free-auto" ? "\xDCberschreibt das Standardmodell dieses Anbieters (Frontmatter model:)." : "F\xFCr diesen Agenten gilt das im Router konfigurierte Modell.").addDropdown((d) => d.addOptions(options).setValue(this.model).onChange((v) => {
+      new import_obsidian4.Setting(modelHost).setName("Modell (optional)").setDesc(isFreeProviderId(this.agent) || this.agent === "free-auto" ? "\xDCberschreibt das Standardmodell dieses Anbieters (Frontmatter model:)." : "F\xFCr diesen Agenten gilt das im Router konfigurierte Modell.").addDropdown((d) => d.addOptions(options).setValue(this.model).onChange((v) => {
         this.model = v;
       }));
     };
-    new import_obsidian2.Setting(contentEl).setName("Agent / Anbieter").setDesc("free-auto oder jeder Anbieter aus dem usefree.space-Katalog.").addDropdown((d) => d.addOptions(agentOptions()).setValue(this.agent).onChange((v) => {
+    new import_obsidian4.Setting(contentEl).setName("Agent / Anbieter").setDesc("free-auto oder jeder Anbieter aus dem usefree.space-Katalog.").addDropdown((d) => d.addOptions(agentOptions()).setValue(this.agent).onChange((v) => {
       if (isAgent(v)) {
         this.agent = v;
         this.model = "";
@@ -6365,15 +7729,15 @@ var TaskModal = class extends import_obsidian2.Modal {
       }
     }));
     renderModels();
-    new import_obsidian2.Setting(contentEl).setName("#privat").setDesc("Nur lokal mit Ollama verarbeiten. Bei privaten Quellnotizen ist dies verpflichtend.").addToggle((t) => t.setValue(this.privateFlag).setDisabled(lockedPrivate).onChange((v) => {
+    new import_obsidian4.Setting(contentEl).setName("#privat").setDesc("Nur lokal mit Ollama verarbeiten. Bei privaten Quellnotizen ist dies verpflichtend.").addToggle((t) => t.setValue(this.privateFlag).setDisabled(lockedPrivate).onChange((v) => {
       this.privateFlag = v;
     }));
     if (this.source.file) {
-      new import_obsidian2.Setting(contentEl).setName(this.source.selection ? "Markierung als Kontext mitsenden" : "Notiz als Kontext mitsenden").addToggle((t) => t.setValue(this.useContext).onChange((v) => {
+      new import_obsidian4.Setting(contentEl).setName(this.source.selection ? "Markierung als Kontext mitsenden" : "Notiz als Kontext mitsenden").addToggle((t) => t.setValue(this.useContext).onChange((v) => {
         this.useContext = v;
       }));
     }
-    const promptSetting = new import_obsidian2.Setting(contentEl).setName("Auftrag").setDesc(this.source.selection ? "Wenn leer, wird die Markierung als Auftrag gesendet." : "Was soll die KI erledigen?");
+    const promptSetting = new import_obsidian4.Setting(contentEl).setName("Auftrag").setDesc(this.source.selection ? "Wenn leer, wird die Markierung als Auftrag gesendet." : "Was soll die KI erledigen?");
     promptSetting.settingEl.addClass("ki-zentrale-prompt");
     let area;
     promptSetting.addTextArea((t) => {
@@ -6384,11 +7748,11 @@ var TaskModal = class extends import_obsidian2.Modal {
       t.inputEl.rows = 6;
       t.inputEl.style.width = "100%";
     });
-    new import_obsidian2.Setting(contentEl).addButton((b) => b.setButtonText("Abbrechen").onClick(() => this.close())).addButton((b) => b.setButtonText("Senden").setCta().onClick(async () => {
+    new import_obsidian4.Setting(contentEl).addButton((b) => b.setButtonText("Abbrechen").onClick(() => this.close())).addButton((b) => b.setButtonText("Senden").setCta().onClick(async () => {
       if (this.submitted) return;
       const prompt = this.prompt.trim() || this.source.selection.trim();
       if (!prompt) {
-        new import_obsidian2.Notice("Bitte gib einen Auftrag ein.");
+        new import_obsidian4.Notice("Bitte gib einen Auftrag ein.");
         area?.focus();
         return;
       }
@@ -6404,7 +7768,7 @@ var TaskModal = class extends import_obsidian2.Modal {
           this.model
         );
       } catch (e) {
-        new import_obsidian2.Notice("KI-Zentrale: " + message(e), 1e4);
+        new import_obsidian4.Notice("KI-Zentrale: " + message(e), 1e4);
       }
     }));
   }
@@ -6412,7 +7776,7 @@ var TaskModal = class extends import_obsidian2.Modal {
     this.contentEl.empty();
   }
 };
-var KISettingTab = class extends import_obsidian2.PluginSettingTab {
+var KISettingTab = class extends import_obsidian4.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -6430,23 +7794,23 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     this.renderLocalNpuSection(containerEl);
-    new import_obsidian2.Setting(containerEl).setName("\u{1F9F0} Vault-Tools (Lesen & Schreiben)").setDesc("Die KI darf im rechten Reiter Notizen auflisten, suchen und lesen (max. 4 Werkzeug-Runden). Neue, bearbeitete oder angeh\xE4ngte Notizen werden nur als Vorschau vorgeschlagen und erst nach \u2705 \xDCbernehmen geschrieben. Bei #privat laufen die Werkzeuge ausschlie\xDFlich lokal (S25-NPU / PC-Ollama).").addToggle((t) => t.setValue(this.plugin.settings.vaultToolsEnabled).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("\u{1F9F0} Vault-Tools (Lesen & Schreiben)").setDesc("Die KI darf im rechten Reiter Notizen auflisten, suchen und lesen (max. 4 Werkzeug-Runden). Neue, bearbeitete oder angeh\xE4ngte Notizen werden nur als Vorschau vorgeschlagen und erst nach \u2705 \xDCbernehmen geschrieben. Bei #privat laufen die Werkzeuge ausschlie\xDFlich lokal (S25-NPU / PC-Ollama).").addToggle((t) => t.setValue(this.plugin.settings.vaultToolsEnabled).onChange(async (v) => {
       this.plugin.settings.vaultToolsEnabled = v;
       await this.plugin.saveSettings();
       this.plugin.refreshSidebarViews();
     }));
-    new import_obsidian2.Setting(containerEl).setName("\u{1F399}\uFE0F Resojot-Skill").setHeading().setDesc("Bindet die sicheren Vault-Aktionen des offiziellen Resojot-Skills (0.9.38) ein. Auf dem S25 ohne Obsidian-CLI bleiben Aufbereiten und Status nutzbar. Kein Mikrofonstart und kein L\xF6schen.");
-    new import_obsidian2.Setting(containerEl).setName("Resojot-Schnellaktionen anzeigen").setDesc("Zeigt \u201E\u{1F399}\uFE0F Resojot-Transkript aufbereiten\u201C und \u201E\u{1F4DA} Resojot-Begriffe & Status pr\xFCfen\u201C im rechten Reiter und in der Befehlspalette.").addToggle((t) => t.setValue(this.plugin.settings.resojotIntegrationEnabled).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("\u{1F399}\uFE0F Resojot-Skill").setHeading().setDesc("Bindet die sicheren Vault-Aktionen des offiziellen Resojot-Skills (0.9.38) ein. Auf dem S25 ohne Obsidian-CLI bleiben Aufbereiten und Status nutzbar. Kein Mikrofonstart und kein L\xF6schen.");
+    new import_obsidian4.Setting(containerEl).setName("Resojot-Schnellaktionen anzeigen").setDesc("Zeigt \u201E\u{1F399}\uFE0F Resojot-Transkript aufbereiten\u201C und \u201E\u{1F4DA} Resojot-Begriffe & Status pr\xFCfen\u201C im rechten Reiter und in der Befehlspalette.").addToggle((t) => t.setValue(this.plugin.settings.resojotIntegrationEnabled).onChange(async (v) => {
       this.plugin.settings.resojotIntegrationEnabled = v;
       await this.plugin.saveSettings();
       this.plugin.refreshSidebarViews();
     }));
-    new import_obsidian2.Setting(containerEl).setName("Resojot-Transkripte lokal aufbereiten").setDesc("Wenn aktiv, l\xE4uft die Aufbereitung nur \xFCber die lokale S25-NPU oder am PC \xFCber den lokalen Router. Ausgeschaltet darf der gew\xE4hlte Anbieter genutzt werden, au\xDFer die Notiz ist #privat.").addToggle((t) => t.setValue(this.plugin.settings.resojotPreferLocalNpu).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Resojot-Transkripte lokal aufbereiten").setDesc("Wenn aktiv, l\xE4uft die Aufbereitung nur \xFCber die lokale S25-NPU oder am PC \xFCber den lokalen Router. Ausgeschaltet darf der gew\xE4hlte Anbieter genutzt werden, au\xDFer die Notiz ist #privat.").addToggle((t) => t.setValue(this.plugin.settings.resojotPreferLocalNpu).onChange(async (v) => {
       this.plugin.settings.resojotPreferLocalNpu = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian2.Setting(containerEl).setName("\u{1F9E9} Eigene NPU-Skills & Wochenr\xFCckblick (v1.8.0)").setHeading().setDesc("Konfiguriert den Ordner f\xFCr eigene Markdown-NPU-Skills sowie den Tagesnotizen-Ordner f\xFCr den lokalen Wochenr\xFCckblick.");
-    new import_obsidian2.Setting(containerEl).setName("Ordner f\xFCr eigene NPU-Skills").setDesc("Standard: Vorlagen/NPU-Skills. Jede .md-Datei (mit optionalem YAML-Frontmatter: title, icon, description, localOnly, mode) erscheint als Button im rechten Reiter.").addText((t) => t.setPlaceholder(DEFAULTS.customSkillsFolder).setValue(this.plugin.settings.customSkillsFolder).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("\u{1F9E9} Eigene NPU-Skills & Wochenr\xFCckblick (v1.8.0)").setHeading().setDesc("Konfiguriert den Ordner f\xFCr eigene Markdown-NPU-Skills sowie den Tagesnotizen-Ordner f\xFCr den lokalen Wochenr\xFCckblick.");
+    new import_obsidian4.Setting(containerEl).setName("Ordner f\xFCr eigene NPU-Skills").setDesc("Standard: Vorlagen/NPU-Skills. Jede .md-Datei (mit optionalem YAML-Frontmatter: title, icon, description, localOnly, mode) erscheint als Button im rechten Reiter.").addText((t) => t.setPlaceholder(DEFAULTS.customSkillsFolder).setValue(this.plugin.settings.customSkillsFolder).onChange(async (v) => {
       try {
         this.plugin.settings.customSkillsFolder = cleanFolder(v);
         t.inputEl.removeClass("is-invalid");
@@ -6456,7 +7820,7 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
         t.inputEl.addClass("is-invalid");
       }
     }));
-    new import_obsidian2.Setting(containerEl).setName("Tagesnotizen-Ordner (Wochenr\xFCckblick)").setDesc("Standard: Tagesnotizen. Der lokale Wochenr\xFCckblick liest die letzten 7 Tage (YYYY-MM-DD.md) rein lesend aus diesem Ordner.").addText((t) => t.setPlaceholder(DEFAULTS.dailyNotesFolder).setValue(this.plugin.settings.dailyNotesFolder).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Tagesnotizen-Ordner (Wochenr\xFCckblick)").setDesc("Standard: Tagesnotizen. Der lokale Wochenr\xFCckblick liest die letzten 7 Tage (YYYY-MM-DD.md) rein lesend aus diesem Ordner.").addText((t) => t.setPlaceholder(DEFAULTS.dailyNotesFolder).setValue(this.plugin.settings.dailyNotesFolder).onChange(async (v) => {
       try {
         this.plugin.settings.dailyNotesFolder = cleanFolder(v);
         t.inputEl.removeClass("is-invalid");
@@ -6465,8 +7829,8 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
         t.inputEl.addClass("is-invalid");
       }
     }));
-    new import_obsidian2.Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
-    new import_obsidian2.Setting(containerEl).setName("Router-URL").setDesc("Standard: http://127.0.0.1:4310. Auf dem Handy die Tailscale-Adresse des PCs eintragen.").addText((t) => t.setPlaceholder(DEFAULTS.routerUrl).setValue(this.plugin.settings.routerUrl).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("PC-Router & Allgemein").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Router-URL").setDesc("Standard: http://127.0.0.1:4310. Auf dem Handy die Tailscale-Adresse des PCs eintragen.").addText((t) => t.setPlaceholder(DEFAULTS.routerUrl).setValue(this.plugin.settings.routerUrl).onChange(async (v) => {
       try {
         this.plugin.settings.routerUrl = normalizeRouterUrl(v);
         t.inputEl.removeClass("is-invalid");
@@ -6475,13 +7839,13 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
         t.inputEl.addClass("is-invalid");
       }
     }));
-    new import_obsidian2.Setting(containerEl).setName("Ausf\xFChrungsmodus").setDesc("Automatisch versucht zuerst den PC-Router und nutzt, wenn er nicht erreichbar ist, die Gratis-APIs direkt aus Obsidian. \u201EDirekt\u201C funktioniert auf dem S25 auch ohne PC. #privat-Notizen gehen niemals an Cloud-APIs.").addDropdown((d) => d.addOptions({ ...EXECUTION_MODES }).setValue(this.plugin.settings.executionMode).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Ausf\xFChrungsmodus").setDesc("Automatisch versucht zuerst den PC-Router und nutzt, wenn er nicht erreichbar ist, die Gratis-APIs direkt aus Obsidian. \u201EDirekt\u201C funktioniert auf dem S25 auch ohne PC. #privat-Notizen gehen niemals an Cloud-APIs.").addDropdown((d) => d.addOptions({ ...EXECUTION_MODES }).setValue(this.plugin.settings.executionMode).onChange(async (v) => {
       if (isExecutionMode(v)) {
         this.plugin.settings.executionMode = v;
         await this.plugin.saveSettings();
       }
     }));
-    new import_obsidian2.Setting(containerEl).setName("Standard-Agent").addDropdown((d) => d.addOptions(agentOptions()).setValue(this.plugin.settings.defaultAgent).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Standard-Agent").addDropdown((d) => d.addOptions(agentOptions()).setValue(this.plugin.settings.defaultAgent).onChange(async (v) => {
       if (isAgent(v)) {
         this.plugin.settings.defaultAgent = v;
         await this.plugin.saveSettings();
@@ -6489,7 +7853,7 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     }));
     this.folderSetting("Eingangsordner", "inboxFolder");
     this.folderSetting("Ergebnisordner", "runsFolder");
-    new import_obsidian2.Setting(containerEl).setName("Router-Token").setDesc("F\xFCr den Zugriff vom Handy. Entspricht ROUTER_TOKEN in router/.env. Wird lokal in den Plugin-Daten gespeichert.").addText((t) => {
+    new import_obsidian4.Setting(containerEl).setName("Router-Token").setDesc("F\xFCr den Zugriff vom Handy. Entspricht ROUTER_TOKEN in router/.env. Wird lokal in den Plugin-Daten gespeichert.").addText((t) => {
       t.inputEl.type = "password";
       t.setValue(this.plugin.settings.routerToken).onChange(async (v) => {
         this.plugin.settings.routerToken = v.trim();
@@ -6499,13 +7863,13 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     this.renderFreeSection(containerEl);
   }
   renderLocalNpuSection(containerEl) {
-    new import_obsidian2.Setting(containerEl).setName("\u26A1 Lokale S25-NPU (MobiInfer)").setHeading().setDesc("Bindet den lokalen MobiInfer OpenAI-Server (Hexagon-NPU) direkt \xFCber Loopback (127.0.0.1 / localhost) ein \u2013 komplett offline ohne Cloud.");
-    new import_obsidian2.Setting(containerEl).setName("Lokale S25-NPU (MobiInfer) aktivieren").setDesc("Schaltet alle Anfragen im rechten Reiter und in Auftr\xE4gen direkt auf die lokale S25-NPU um (auch per Schalter im rechten Reiter oder Befehlspalette umschaltbar).").addToggle((t) => t.setValue(this.plugin.settings.localNpuEnabled).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("\u26A1 Lokale S25-NPU (MobiInfer)").setHeading().setDesc("Bindet den lokalen MobiInfer OpenAI-Server (Hexagon-NPU) direkt \xFCber Loopback (127.0.0.1 / localhost) ein \u2013 komplett offline ohne Cloud.");
+    new import_obsidian4.Setting(containerEl).setName("Lokale S25-NPU (MobiInfer) aktivieren").setDesc("Schaltet alle Anfragen im rechten Reiter und in Auftr\xE4gen direkt auf die lokale S25-NPU um (auch per Schalter im rechten Reiter oder Befehlspalette umschaltbar).").addToggle((t) => t.setValue(this.plugin.settings.localNpuEnabled).onChange(async (v) => {
       this.plugin.settings.localNpuEnabled = v;
       await this.plugin.saveSettings();
       this.plugin.refreshSidebarViews();
     }));
-    new import_obsidian2.Setting(containerEl).setName("Lokaler NPU-Server URL").setDesc("Standard auf dem Handy: http://127.0.0.1:8080/v1 \xB7 am PC \xFCber Tailscale: http://<handy-tailscale-ip>:8080/v1. HTTP ist f\xFCr Loopback, Tailscale (100.64.0.0/10, *.ts.net) und privates LAN erlaubt; \xF6ffentliche Server erfordern HTTPS.").addText((t) => t.setPlaceholder(DEFAULT_LOCAL_NPU_URL).setValue(this.plugin.settings.localNpuUrl).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Lokaler NPU-Server URL").setDesc("Standard auf dem Handy: http://127.0.0.1:8080/v1 \xB7 am PC \xFCber Tailscale: http://<handy-tailscale-ip>:8080/v1. HTTP ist f\xFCr Loopback, Tailscale (100.64.0.0/10, *.ts.net) und privates LAN erlaubt; \xF6ffentliche Server erfordern HTTPS.").addText((t) => t.setPlaceholder(DEFAULT_LOCAL_NPU_URL).setValue(this.plugin.settings.localNpuUrl).onChange(async (v) => {
       try {
         this.plugin.settings.localNpuUrl = normalizeLocalNpuUrl(v);
         t.inputEl.removeClass("is-invalid");
@@ -6515,23 +7879,23 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
         t.inputEl.addClass("is-invalid");
       }
     }));
-    new import_obsidian2.Setting(containerEl).setName("Lokales NPU-Modell").setDesc("Leer lassen, um automatisch das erste geladene Modell aus /v1/models zu verwenden.").addText((t) => t.setPlaceholder("Automatisch (/v1/models)").setValue(this.plugin.settings.localNpuModel).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("Lokales NPU-Modell").setDesc("Leer lassen, um automatisch das erste geladene Modell aus /v1/models zu verwenden.").addText((t) => t.setPlaceholder("Automatisch (/v1/models)").setValue(this.plugin.settings.localNpuModel).onChange(async (v) => {
       this.plugin.settings.localNpuModel = v.trim();
       await this.plugin.saveSettings();
       this.plugin.refreshSidebarViews();
     }));
-    new import_obsidian2.Setting(containerEl).setName("Lokaler NPU API-Key (optional)").setDesc("Nur erforderlich, falls im MobiInfer Local API Server ein Bearer-Token gesetzt wurde.").addText((t) => {
+    new import_obsidian4.Setting(containerEl).setName("Lokaler NPU API-Key (optional)").setDesc("Nur erforderlich, falls im MobiInfer Local API Server ein Bearer-Token gesetzt wurde.").addText((t) => {
       t.inputEl.type = "password";
       t.setPlaceholder("Optional").setValue(this.plugin.settings.localNpuApiKey).onChange(async (v) => {
         this.plugin.settings.localNpuApiKey = v.trim();
         await this.plugin.saveSettings();
       });
     });
-    new import_obsidian2.Setting(containerEl).setName("#privat-Notizen auf dem Handy \xFCber lokale S25-NPU routen").setDesc("Leitet #privat-Notizen im Direkt-Modus oder bei nicht erreichbarem PC-Router automatisch an die lokale S25-NPU statt sie zu blockieren.").addToggle((t) => t.setValue(this.plugin.settings.routePrivateToLocalNpu).onChange(async (v) => {
+    new import_obsidian4.Setting(containerEl).setName("#privat-Notizen auf dem Handy \xFCber lokale S25-NPU routen").setDesc("Leitet #privat-Notizen im Direkt-Modus oder bei nicht erreichbarem PC-Router automatisch an die lokale S25-NPU statt sie zu blockieren.").addToggle((t) => t.setValue(this.plugin.settings.routePrivateToLocalNpu).onChange(async (v) => {
       this.plugin.settings.routePrivateToLocalNpu = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian2.Setting(containerEl).setName("S25-NPU Verbindung pr\xFCfen").setDesc("Ruft GET /v1/models auf und zeigt das geladene Modell an.").addButton((b) => b.setButtonText("NPU testen").onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("S25-NPU Verbindung pr\xFCfen").setDesc("Ruft GET /v1/models auf und zeigt das geladene Modell an.").addButton((b) => b.setButtonText("NPU testen").onClick(async () => {
       b.setDisabled(true);
       try {
         await this.plugin.checkLocalNpuStatus(true);
@@ -6545,36 +7909,36 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     const all = freeProviders();
     const cfg = this.cfg();
     const active = configuredFreeProviders(cfg);
-    new import_obsidian2.Setting(containerEl).setName("Gratis-APIs aus usefree.space (AI-Models)").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Gratis-APIs aus usefree.space (AI-Models)").setHeading();
     const cache = this.plugin.settings.catalogCache;
-    new import_obsidian2.Setting(containerEl).setName("usefree.space AI-Models Katalog").setDesc(catalogSummary(catalog) + ". " + (cache?.refreshedAt ? "Zuletzt live aktualisiert: " + new Date(cache.refreshedAt).toLocaleString("de-DE") + "." : "Eingebetteter Katalog (Stand " + (catalog.freepoolGenerated ?? "unbekannt") + ").") + (catalog.nonOpenAiProviders.length ? " Nicht OpenAI-kompatibel und daher nicht direkt nutzbar: " + catalog.nonOpenAiProviders.map((p) => p.name + " (" + p.models.length + " Modelle, " + p.reason + ")").join("; ") + "." : "")).addButton((b) => b.setButtonText("Katalog von usefree.space aktualisieren").setCta().onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("usefree.space AI-Models Katalog").setDesc(catalogSummary(catalog) + ". " + (cache?.refreshedAt ? "Zuletzt live aktualisiert: " + new Date(cache.refreshedAt).toLocaleString("de-DE") + "." : "Eingebetteter Katalog (Stand " + (catalog.freepoolGenerated ?? "unbekannt") + ").") + (catalog.nonOpenAiProviders.length ? " Nicht OpenAI-kompatibel und daher nicht direkt nutzbar: " + catalog.nonOpenAiProviders.map((p) => p.name + " (" + p.models.length + " Modelle, " + p.reason + ")").join("; ") + "." : "")).addButton((b) => b.setButtonText("Katalog von usefree.space aktualisieren").setCta().onClick(async () => {
       b.setDisabled(true);
       await this.plugin.refreshCatalog(true);
       this.display();
     })).addButton((b) => b.setButtonText("Eingebetteten Katalog wiederherstellen").onClick(async () => {
       await this.plugin.resetCatalog();
-      new import_obsidian2.Notice("KI-Zentrale: Eingebetteter usefree-Katalog wieder aktiv.");
+      new import_obsidian4.Notice("KI-Zentrale: Eingebetteter usefree-Katalog wieder aktiv.");
       this.display();
     }));
-    new import_obsidian2.Setting(containerEl).setName("Aktivierte Gratis-Anbieter").setHeading().setDesc(active.length ? "free-auto probiert diese Anbieter in dieser Reihenfolge; bei HTTP 429 oder Fehlern geht es zum n\xE4chsten. Schl\xFCssel liegen nur lokal in den Plugin-Daten dieses Ger\xE4ts." : "Noch kein Anbieter aktiviert. Unten einen Anbieter ausw\xE4hlen und seinen API-Schl\xFCssel eintragen.");
+    new import_obsidian4.Setting(containerEl).setName("Aktivierte Gratis-Anbieter").setHeading().setDesc(active.length ? "free-auto probiert diese Anbieter in dieser Reihenfolge; bei HTTP 429 oder Fehlern geht es zum n\xE4chsten. Schl\xFCssel liegen nur lokal in den Plugin-Daten dieses Ger\xE4ts." : "Noch kein Anbieter aktiviert. Unten einen Anbieter ausw\xE4hlen und seinen API-Schl\xFCssel eintragen.");
     active.forEach((p, i) => {
-      new import_obsidian2.Setting(containerEl).setName(i + 1 + ". " + p.name).setDesc("Modell: " + freeModel(p, cfg) + " \xB7 Schl\xFCssel gespeichert \xB7 " + p.id);
+      new import_obsidian4.Setting(containerEl).setName(i + 1 + ". " + p.name).setDesc("Modell: " + freeModel(p, cfg) + " \xB7 Schl\xFCssel gespeichert \xB7 " + p.id);
       this.providerEditor(containerEl, p.id);
     });
     const activeIds = new Set(active.map((p) => p.id));
     for (const [id, key] of Object.entries(this.plugin.settings.apiKeys)) {
       if (!key || activeIds.has(id)) continue;
       const known = all.find((p) => p.id === id);
-      new import_obsidian2.Setting(containerEl).setName(known ? known.name + " (unvollst\xE4ndig)" : id + " (nicht im aktuellen Katalog)").setDesc(known ? "Account-ID fehlt noch." : "Schl\xFCssel gespeichert, Anbieter derzeit nicht im Katalog.");
+      new import_obsidian4.Setting(containerEl).setName(known ? known.name + " (unvollst\xE4ndig)" : id + " (nicht im aktuellen Katalog)").setDesc(known ? "Account-ID fehlt noch." : "Schl\xFCssel gespeichert, Anbieter derzeit nicht im Katalog.");
       if (known) this.providerEditor(containerEl, id);
     }
-    new import_obsidian2.Setting(containerEl).setName("Weiteren Anbieter konfigurieren").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Weiteren Anbieter konfigurieren").setHeading();
     const choices = { "": "\u2013 Anbieter aus usefree.space w\xE4hlen \u2013" };
     for (const p of all) {
       choices[p.id] = p.name + " (" + p.models.length + " Modelle)" + (activeIds.has(p.id) ? " \u2713" : "");
     }
     if (this.picked && !(this.picked in choices)) this.picked = "";
-    new import_obsidian2.Setting(containerEl).setName("Weiteren Anbieter aus usefree.space konfigurieren").setDesc(all.length + " OpenAI-kompatible Anbieter im Katalog.").addDropdown((d) => d.addOptions(choices).setValue(this.picked).onChange((v) => {
+    new import_obsidian4.Setting(containerEl).setName("Weiteren Anbieter aus usefree.space konfigurieren").setDesc(all.length + " OpenAI-kompatible Anbieter im Katalog.").addDropdown((d) => d.addOptions(choices).setValue(this.picked).onChange((v) => {
       this.picked = v;
       this.display();
     }));
@@ -6584,7 +7948,7 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     const p = freeProvider(id);
     const box = containerEl.createDiv({ cls: "ki-zentrale-provider" });
     box.createEl("p", { cls: "setting-item-description", text: p.name + " \xB7 " + p.baseUrl + (p.freeLimitNote ? " \xB7 Gratis-Limit: " + p.freeLimitNote : "") });
-    new import_obsidian2.Setting(box).setName(p.name + " \u2013 API-Schl\xFCssel").setDesc("Leer lassen entfernt den Anbieter. Variable im PC-Router: " + p.envKey).addText((t) => {
+    new import_obsidian4.Setting(box).setName(p.name + " \u2013 API-Schl\xFCssel").setDesc("Leer lassen entfernt den Anbieter. Variable im PC-Router: " + p.envKey).addText((t) => {
       t.inputEl.type = "password";
       t.setPlaceholder("leer = nicht verwendet").setValue(this.plugin.settings.apiKeys[p.id] ?? "").onChange(async (v) => {
         const value = v.trim();
@@ -6594,7 +7958,7 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
       });
     });
     if (p.needsAccountId) {
-      new import_obsidian2.Setting(box).setName(p.name + " \u2013 Account-ID").setDesc("Wird in die Basis-URL eingesetzt (" + p.baseUrl + ").").addText((t) => {
+      new import_obsidian4.Setting(box).setName(p.name + " \u2013 Account-ID").setDesc("Wird in die Basis-URL eingesetzt (" + p.baseUrl + ").").addText((t) => {
         t.inputEl.type = "password";
         t.setPlaceholder("leer").setValue(this.plugin.settings.cloudflareAccountId).onChange(async (v) => {
           this.plugin.settings.cloudflareAccountId = v.trim();
@@ -6606,12 +7970,12 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     for (const m of p.models) options[m.id] = m.label === m.id ? m.id : m.label + " (" + m.id + ")";
     const current = (this.plugin.settings.models[p.id] || "").trim() || p.defaultModel;
     if (!(current in options)) options[current] = current;
-    new import_obsidian2.Setting(box).setName(p.name + " \u2013 Standardmodell").setDesc(p.models.length + " Gratis-Modelle laut usefree.space.").addDropdown((d) => d.addOptions(options).setValue(current).onChange(async (v) => {
+    new import_obsidian4.Setting(box).setName(p.name + " \u2013 Standardmodell").setDesc(p.models.length + " Gratis-Modelle laut usefree.space.").addDropdown((d) => d.addOptions(options).setValue(current).onChange(async (v) => {
       if (v === p.defaultModel) delete this.plugin.settings.models[p.id];
       else this.plugin.settings.models[p.id] = v;
       await this.plugin.saveSettings();
     }));
-    const buttons = new import_obsidian2.Setting(box);
+    const buttons = new import_obsidian4.Setting(box);
     if ((this.plugin.settings.apiKeys[p.id] || "").trim()) {
       buttons.addButton((b) => b.setButtonText("Schl\xFCssel entfernen").setWarning().onClick(async () => {
         delete this.plugin.settings.apiKeys[p.id];
@@ -6622,7 +7986,7 @@ var KISettingTab = class extends import_obsidian2.PluginSettingTab {
     buttons.addButton((b) => b.setButtonText("Ansicht aktualisieren").onClick(() => this.display()));
   }
   folderSetting(name, key) {
-    new import_obsidian2.Setting(this.containerEl).setName(name).setDesc("Relativer Ordner im Vault.").addText((t) => t.setPlaceholder(DEFAULTS[key]).setValue(this.plugin.settings[key]).onChange(async (v) => {
+    new import_obsidian4.Setting(this.containerEl).setName(name).setDesc("Relativer Ordner im Vault.").addText((t) => t.setPlaceholder(DEFAULTS[key]).setValue(this.plugin.settings[key]).onChange(async (v) => {
       try {
         const value = cleanFolder(v);
         const other = key === "inboxFolder" ? this.plugin.settings.runsFolder : this.plugin.settings.inboxFolder;

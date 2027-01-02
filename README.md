@@ -116,3 +116,7 @@ npm run build
 - **Kein Remote-Code-Loading:** Vollständig gebündeltes CommonJS-Plugin (`esbuild`, `platform: browser`), kompatibel mit Obsidian Desktop und Mobile.
 - **Netzwerkverbindungen:** Das Plugin verbindet sich mit dem konfigurierten PC-Router, der lokalen NPU und den gewählten KI-Anbietern und lädt optional den öffentlichen Anbieter-Katalog von usefree.space. Einige Cloud-Anbieter benötigen ein eigenes Konto und einen API-Schlüssel.
 - **Lizenz:** [MIT](LICENSE)
+
+## Neu in v1.9.0 — Einheitliches Multi-KI Chatfenster & Live-Dashboard
+- **💬 Multi-KI Chatfenster** (`ki-zentrale:open-multi-ai-chat`): Ein einziges Chatfenster in Obsidian für PC & S25 mit 1-Klick-KI-Umschalter (**Auto-Routing**, **S25-NPU lokal**, **Groq**, **Gemini**, **OpenRouter**, **Claude**, **ChatGPT**, **DeepSeek**, **Grok**, **Perplexity**), Mehrrunden-Verlauf, dynamischem Notiz-Kontext-Schalter, **Kopieren** / **In Notiz anhängen** sowie **Chat als Markdown speichern**.
+- **📊 Live-Dashboard (NPU & Chat)** (`ki-zentrale:open-live-dashboard`): Status-Karten für lokale S25-NPU (`/v1/models`), Multi-KI Chatfenster und PC-Router (`:4310`), live tickende Übersicht aller laufenden Prozesse/Aufgaben sowie Verlauf der letzten Ergebnisse.
