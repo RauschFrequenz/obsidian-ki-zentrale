@@ -1,5 +1,13 @@
-import { ItemView, MarkdownView, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { ActivityTracker, formatElapsed } from "./activity-tracker";
+import {
+  QUICK_SLASH_CHIPS,
+  buildSlashSkillChatPrompt,
+  formatSlashSkillsList,
+  parseSlashCommand,
+  resolveSlashSkill,
+} from "./chat-slash-commands";
+import { CustomNpuSkill } from "./custom-skills";
 import { LocalNpuStatus } from "./local-npu";
 import {
   AttachedNoteContext,
@@ -10,6 +18,7 @@ import {
   RouterHealthSnapshot,
   evaluateTargetAvailability,
   getChatTarget,
+  isAbortError,
   isChatTargetId,
 } from "./multi-ai-chat";
 
@@ -30,8 +39,17 @@ export interface MultiAiChatHost {
   };
   getDirectConfiguredIds(): string[];
   getActiveChatNote(): Promise<AttachedNoteContext | null>;
+  loadCustomSkills(): Promise<CustomNpuSkill[]>;
   probeAllStatuses(): Promise<{ npu: LocalNpuStatus; router: RouterHealthSnapshot; directConfiguredIds: string[] }>;
-  runMultiAiChatTurn(input: { targetId: ChatTargetId; prompt: string; attachActiveNote: boolean }): Promise<ChatMessage>;
+  runMultiAiChatTurn(input: {
+    targetId: ChatTargetId;
+    prompt: string;
+    attachActiveNote: boolean;
+    signal?: AbortSignal;
+    onToken?: (delta: string, accumulated: string) => void;
+    onActivityId?: (id: string) => void;
+    titleOverride?: string;
+  }): Promise<ChatMessage>;
   saveMultiAiChatTranscript(messages: ChatMessage[]): Promise<TFile>;
   appendChatMessageToActiveOrNewNote(content: string, agentLabel: string): Promise<TFile>;
   activateLiveDashboardView(reveal?: boolean): Promise<void>;
@@ -45,6 +63,12 @@ export class MultiAiChatView extends ItemView {
   private noteToggleBtn: HTMLButtonElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
   private sendBtnEl: HTMLButtonElement | null = null;
+  private stopBtnEl: HTMLButtonElement | null = null;
+  private streamingBodyEl: HTMLElement | null = null;
+  private streamingText = "";
+  private streamingTargetLabel = "";
+  private currentAbort: AbortController | null = null;
+  private currentActivityId: string | null = null;
   private attachActiveNote = true;
   private busy = false;
   private lastPromptForFallback = "";
@@ -75,6 +99,7 @@ export class MultiAiChatView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.abortCurrentRequest();
     this.contentEl.empty();
   }
 
@@ -187,8 +212,8 @@ export class MultiAiChatView extends ItemView {
       attr: {
         rows: Platform.isMobile ? "2" : "3",
         placeholder: Platform.isMobile
-          ? "Nachricht an die gewählte KI…"
-          : "Nachricht schreiben… (Enter = Senden, Shift+Enter = Zeilenumbruch)",
+          ? "Nachricht oder /skill (z. B. /projektplan, /skills)…"
+          : "Nachricht oder /skill (z. B. /projektplan, /skills)… (Enter = Senden)",
       },
     });
     textarea.addEventListener("keydown", ev => {
@@ -208,6 +233,36 @@ export class MultiAiChatView extends ItemView {
       void this.handleSend();
     });
     this.sendBtnEl = sendBtn;
+
+    const stopBtn = composeRow.createEl("button", {
+      cls: "ki-z-chat-stop-btn",
+      text: "⏹ Abbrechen",
+      attr: { type: "button", title: "Laufende KI-/NPU-Anfrage sofort abbrechen" },
+    });
+    stopBtn.addEventListener("click", () => {
+      this.abortCurrentRequest();
+    });
+    stopBtn.hide();
+    this.stopBtnEl = stopBtn;
+
+    // v1.10.0: Quick /skill-Chips für 1-Tap-Nutzung auf PC & S25
+    const slashBar = footer.createDiv({ cls: "ki-z-chat-slash-bar" });
+    for (const chip of QUICK_SLASH_CHIPS) {
+      const cbtn = slashBar.createEl("button", {
+        cls: "ki-z-chat-slash-chip",
+        text: chip.label,
+        attr: { type: "button", title: "Kurzbefehl " + chip.cmd + " ausführen" },
+      });
+      cbtn.addEventListener("click", () => {
+        if (this.busy) return;
+        if (chip.immediate) {
+          void this.sendPrompt(chip.cmd);
+        } else if (this.inputEl) {
+          this.inputEl.value = chip.cmd + " ";
+          this.inputEl.focus();
+        }
+      });
+    }
 
     this.syncTargetUi();
     this.renderMessages();
@@ -283,17 +338,44 @@ export class MultiAiChatView extends ItemView {
     }
   }
 
+  private abortCurrentRequest(): void {
+    if (this.currentActivityId) {
+      this.host.activity.cancel(this.currentActivityId, "Im Chatfenster abgebrochen");
+    }
+    if (this.currentAbort && !this.currentAbort.signal.aborted) {
+      this.currentAbort.abort();
+    }
+  }
+
+  private setBusyUi(busy: boolean): void {
+    this.busy = busy;
+    if (this.sendBtnEl) {
+      this.sendBtnEl.disabled = busy;
+      if (busy) {
+        this.sendBtnEl.hide();
+      } else {
+        this.sendBtnEl.setText("Senden");
+        this.sendBtnEl.show();
+      }
+    }
+    if (this.stopBtnEl) {
+      if (busy) this.stopBtnEl.show();
+      else this.stopBtnEl.hide();
+    }
+  }
+
   private renderMessages(): void {
     const hostEl = this.messagesEl;
     if (!hostEl) return;
     hostEl.empty();
+    this.streamingBodyEl = null;
 
-    if (!this.host.chatMessages.length) {
+    if (!this.host.chatMessages.length && !this.busy) {
       const empty = hostEl.createDiv({ cls: "ki-z-chat-empty" });
       empty.createDiv({ cls: "ki-z-chat-empty-title", text: "Ein Chatfenster für alle deine KIs" });
       empty.createDiv({
         cls: "ki-z-chat-empty-sub",
-        text: "Wechsle oben jederzeit mitten im Gespräch zwischen S25-NPU (lokal), Auto-Routing, Groq, Gemini, OpenRouter oder deinen PC-Router-KIs — ohne Verlauf zu verlieren.",
+        text: "Wechsle oben jederzeit zwischen S25-NPU (lokal), Auto-Routing, Groq, Gemini, OpenRouter oder deinen PC-Router-KIs — oder starte direkt einen /skill (z. B. /skills, /projektplan, /routing).",
       });
       return;
     }
@@ -365,9 +447,15 @@ export class MultiAiChatView extends ItemView {
     if (this.busy) {
       const typing = hostEl.createDiv({ cls: "ki-z-chat-msg is-assistant is-pending" });
       const bubble = typing.createDiv({ cls: "ki-z-chat-bubble" });
-      bubble.createDiv({
+      const metaRow = bubble.createDiv({ cls: "ki-z-chat-meta-row" });
+      metaRow.createSpan({
+        cls: "ki-z-chat-ai-badge",
+        text: this.streamingTargetLabel || getChatTarget(this.host.activeChatTarget).shortLabel,
+      });
+      metaRow.createSpan({ cls: "ki-z-chat-meta", text: this.streamingText ? "⚡ Live-Stream…" : "⏳ antwortet…" });
+      this.streamingBodyEl = bubble.createDiv({
         cls: "ki-z-chat-body",
-        text: "⏳ " + getChatTarget(this.host.activeChatTarget).shortLabel + " antwortet…",
+        text: this.streamingText || ("⏳ " + (this.streamingTargetLabel || getChatTarget(this.host.activeChatTarget).shortLabel) + " antwortet…"),
       });
     }
 
@@ -383,47 +471,139 @@ export class MultiAiChatView extends ItemView {
   }
 
   private async sendPrompt(text: string): Promise<void> {
-    this.lastPromptForFallback = text;
-    this.busy = true;
-    if (this.sendBtnEl) {
-      this.sendBtnEl.disabled = true;
-      this.sendBtnEl.setText("…");
+    const activeNote = this.attachActiveNote ? await this.host.getActiveChatNote() : null;
+
+    // v1.10.0: /skill-Kurzbefehle direkt im Chatfenster
+    const parsedSlash = parseSlashCommand(text);
+    let effectivePrompt = text;
+    let effectiveTarget: ChatTargetId = this.host.activeChatTarget;
+    let attachNoteForCall = this.attachActiveNote;
+    let titleOverride: string | undefined;
+
+    if (parsedSlash) {
+      const skills = await this.host.loadCustomSkills();
+      const resolved = resolveSlashSkill(parsedSlash.command, skills);
+
+      this.host.chatMessages.push({
+        id: "u-" + Date.now().toString(36),
+        role: "user",
+        content: text,
+        createdAt: Date.now(),
+        targetId: this.host.activeChatTarget,
+        attachedNote: activeNote?.path,
+      });
+
+      if (resolved.kind === "list") {
+        this.host.chatMessages.push({
+          id: "n-" + Date.now().toString(36),
+          role: "notice",
+          content: formatSlashSkillsList(skills),
+          createdAt: Date.now(),
+        });
+        this.renderMessages();
+        return;
+      }
+
+      if (resolved.kind === "not-found") {
+        const hint = resolved.suggestions.length
+          ? "Meintest du: " + resolved.suggestions.join(", ") + " ? Tippe /skills für die komplette Liste."
+          : "Tippe /skills für alle verfügbaren NPU-Skills.";
+        this.host.chatMessages.push({
+          id: "n-" + Date.now().toString(36),
+          role: "notice",
+          content: "Unbekannter Kurzbefehl " + resolved.command + ". " + hint,
+          createdAt: Date.now(),
+        });
+        this.renderMessages();
+        return;
+      }
+
+      // Gefundener Skill: Platzhalter füllen & localOnly strikt respektieren
+      const { skill, alias } = resolved;
+      if (skill.localOnly) {
+        effectiveTarget = "local-npu";
+      }
+      effectivePrompt = buildSlashSkillChatPrompt(skill, parsedSlash.args, activeNote);
+      // Notiz ist bereits in den Skill-Platzhaltern eingebettet -> nicht doppelt anhängen
+      attachNoteForCall = false;
+      titleOverride = "/" + alias + " · " + skill.title;
+    } else {
+      this.host.chatMessages.push({
+        id: "u-" + Date.now().toString(36),
+        role: "user",
+        content: text,
+        createdAt: Date.now(),
+        targetId: this.host.activeChatTarget,
+        attachedNote: activeNote?.path,
+      });
     }
 
-    const activeNote = this.attachActiveNote ? await this.host.getActiveChatNote() : null;
-    this.host.chatMessages.push({
-      id: "u-" + Date.now().toString(36),
-      role: "user",
-      content: text,
-      createdAt: Date.now(),
-      targetId: this.host.activeChatTarget,
-      attachedNote: activeNote?.path,
-    });
+    this.lastPromptForFallback = text;
+    this.streamingText = "";
+    this.streamingTargetLabel = getChatTarget(effectiveTarget).shortLabel;
+    this.currentAbort = new AbortController();
+    this.currentActivityId = null;
+    this.setBusyUi(true);
     this.renderMessages();
 
     try {
       const reply = await this.host.runMultiAiChatTurn({
-        targetId: this.host.activeChatTarget,
-        prompt: text,
-        attachActiveNote: this.attachActiveNote,
+        targetId: effectiveTarget,
+        prompt: effectivePrompt,
+        attachActiveNote: attachNoteForCall,
+        signal: this.currentAbort.signal,
+        titleOverride,
+        onActivityId: id => {
+          this.currentActivityId = id;
+        },
+        onToken: (_delta, full) => {
+          this.streamingText = full;
+          if (this.streamingBodyEl) {
+            this.streamingBodyEl.setText(full);
+            if (this.messagesEl) {
+              this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+            }
+          }
+        },
       });
       this.host.chatMessages.push(reply);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const fallback: ChatTargetId = this.host.activeChatTarget === "local-npu" ? "auto" : "local-npu";
-      this.host.chatMessages.push({
-        id: "n-" + Date.now().toString(36),
-        role: "notice",
-        content: "Hinweis: " + msg,
-        createdAt: Date.now(),
-        fallbackTarget: fallback,
-      });
-    } finally {
-      this.busy = false;
-      if (this.sendBtnEl) {
-        this.sendBtnEl.disabled = false;
-        this.sendBtnEl.setText("Senden");
+      if (isAbortError(e) || this.currentAbort?.signal.aborted) {
+        if (this.streamingText.trim()) {
+          this.host.chatMessages.push({
+            id: "a-" + Date.now().toString(36),
+            role: "assistant",
+            content: this.streamingText.trim() + "\n\n_[⏹ Abgebrochen]_",
+            createdAt: Date.now(),
+            targetId: effectiveTarget,
+            provider: effectiveTarget,
+          });
+        } else {
+          this.host.chatMessages.push({
+            id: "n-" + Date.now().toString(36),
+            role: "notice",
+            content: "⏹ Anfrage abgebrochen.",
+            createdAt: Date.now(),
+          });
+        }
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        const fallback: ChatTargetId = effectiveTarget === "local-npu" ? "auto" : "local-npu";
+        this.host.chatMessages.push({
+          id: "n-" + Date.now().toString(36),
+          role: "notice",
+          content: "Hinweis: " + msg,
+          createdAt: Date.now(),
+          fallbackTarget: fallback,
+        });
       }
+    } finally {
+      this.currentAbort = null;
+      this.currentActivityId = null;
+      this.streamingText = "";
+      this.streamingTargetLabel = "";
+      this.streamingBodyEl = null;
+      this.setBusyUi(false);
       this.syncTargetUi();
       this.renderMessages();
     }

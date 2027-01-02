@@ -9,3 +9,4 @@ export async function requestUrl(req: any) {
   return r;
 }
 export class Notice { constructor(public msg: string) {} }
+export class Modal { app: any; contentEl: any; constructor(app: any) { this.app = app; } open() {} close() {} }

@@ -834,3 +834,172 @@
   color: var(--text-error);
   word-break: break-word;
 }
+
+/* --- v1.10.0: Streaming Stop-Button, /skill-Chips, Live-Dashboard Stopp & Plugin-Schaltzentrale --- */
+.ki-z-chat-stop-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--background-modifier-error, #c0392b);
+  color: var(--text-on-accent, #ffffff);
+  border: none;
+  white-space: nowrap;
+}
+.ki-z-chat-stop-btn:hover {
+  opacity: 0.9;
+}
+.ki-z-chat-slash-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  padding-top: 4px;
+  scrollbar-width: thin;
+}
+.ki-z-chat-slash-chip {
+  flex: 0 0 auto;
+  font-size: 0.76em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-family: var(--font-monospace);
+}
+.ki-z-chat-slash-chip:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+.ki-z-dash-row.is-canceled {
+  border-left: 3px solid var(--text-warning, #e67e22);
+  opacity: 0.88;
+}
+.ki-z-dash-stop-btn {
+  font-size: 0.76em;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-error, #c0392b);
+  background: transparent;
+  color: var(--text-error, #e74c3c);
+  cursor: pointer;
+  font-weight: 600;
+}
+.ki-z-dash-stop-btn:hover {
+  background: var(--background-modifier-error, #c0392b);
+  color: var(--text-on-accent, #ffffff);
+}
+
+/* Plugin-Schaltzentrale Modal */
+.ki-z-plugin-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ki-z-plugin-summary {
+  font-size: 0.86em;
+  color: var(--text-muted);
+}
+.ki-z-plugin-search {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+.ki-z-plugin-list {
+  max-height: 55vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+.ki-z-plugin-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ki-z-plugin-group-title {
+  margin: 0;
+  font-size: 0.84em;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+.ki-z-plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+.ki-z-plugin-row.is-enabled {
+  border-left: 3px solid var(--interactive-accent);
+}
+.ki-z-plugin-info {
+  min-width: 0;
+  flex: 1;
+}
+.ki-z-plugin-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ki-z-plugin-name {
+  font-weight: 600;
+  font-size: 0.9em;
+}
+.ki-z-plugin-ver {
+  font-size: 0.75em;
+  color: var(--text-muted);
+}
+.ki-z-plugin-id {
+  font-size: 0.75em;
+  color: var(--text-faint);
+  font-family: var(--font-monospace);
+}
+.ki-z-plugin-badge {
+  font-size: 0.72em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.ki-z-plugin-badge.is-protected {
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+}
+.ki-z-plugin-badge.is-warn {
+  background: rgba(230, 126, 34, 0.16);
+  color: var(--text-warning, #e67e22);
+}
+.ki-z-plugin-toggle {
+  flex: 0 0 auto;
+  font-size: 0.8em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.ki-z-plugin-toggle.is-on {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+.ki-z-plugin-toggle:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ki-z-plugin-foot {
+  font-size: 0.78em;
+  color: var(--text-muted);
+}

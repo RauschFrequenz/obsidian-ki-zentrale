@@ -6,6 +6,15 @@
 
 ---
 
+## Neu in v1.10.0
+
+- **⚡ Live-Streaming & ⏹ Abbrechen:** OpenAI-kompatible Antworten (lokale S25-NPU & Direkt-APIs) streamen live Token für Token ins Multi-KI-Chatfenster (mit automatischem Fallback auf `requestUrl`). Laufende Prozesse lassen sich direkt im Chat (**⏹ Abbrechen**) oder im **📊 Live-Dashboard** (**⏹ Stopp**) sofort stoppen.
+- **`/skill`-Kurzbefehle im Multi-KI-Chat:** Tippe `/skills`, `/hilfe`, `/projektplan`, `/pdf`, `/routing`, `/status` oder `/aufräumen` direkt im Chatfenster (inkl. 1-Tap-Chips für PC & S25). Skills mit `localOnly: true` bleiben strikt auf der lokalen S25-NPU.
+- **🎙️ Geschärfter Resojot-Transkript-Filter:** Normale Doku-, Hilfe-, Tages- oder Repo-Notizen, die nur das Wort „Resojot“ erwähnen, werden nicht mehr fälschlich als Transkript gelistet — nur echte Audio-Einbettungen, Transkript-Frontmatter oder Aufnahme-Notizen.
+- **🧩 1-Klick-On-Demand-Plugin-Schaltzentrale:** Befehl `🧩 On-Demand Plugin-Schaltzentrale öffnen` und **🧩 Plugins**-Button im Seitenpanel zum Live-Zuschalten/Ausschalten installierter Community-Plugins (ohne jemals ein Plugin zu löschen; `ki-zentrale` & `obsidian-git` sind geschützt, `easy-sync` trägt einen Git-Hinweis).
+
+---
+
 ## Funktionsübersicht (v1.8.0)
 
 ### 1. Rechter Reiter & KI-Routing

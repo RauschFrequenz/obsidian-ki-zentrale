@@ -259,19 +259,43 @@ export class LiveDashboardView extends ItemView {
   }
 
   private renderRow(parent: HTMLElement, item: ActivityEntry, durationLabel: string, isRunning: boolean): void {
+    const statusCls = isRunning
+      ? " is-running"
+      : item.status === "error"
+        ? " is-error"
+        : item.status === "canceled"
+          ? " is-canceled"
+          : " is-done";
     const row = parent.createDiv({
-      cls: "ki-z-dash-row" + (isRunning ? " is-running" : item.status === "error" ? " is-error" : " is-done"),
+      cls: "ki-z-dash-row" + statusCls,
     });
     const top = row.createDiv({ cls: "ki-z-dash-row-top" });
     top.createSpan({ cls: "ki-z-dash-badge", text: sourceBadgeLabel(item.source) });
     const aiLabel = item.model ? (item.agent + " · " + item.model) : item.agent;
     top.createSpan({ cls: "ki-z-dash-agent", text: aiLabel });
+    const statusSuffix = item.status === "error"
+      ? " · ❌ Fehler"
+      : item.status === "canceled"
+        ? " · ⏹ Abgebrochen"
+        : " · ✅ OK";
     top.createSpan({
       cls: "ki-z-dash-time",
       text: isRunning
         ? ("⏳ " + durationLabel)
-        : (formatClockTime(item.finishedAt ?? item.startedAt) + " · " + durationLabel + (item.status === "error" ? " · ❌ Fehler" : " · ✅ OK")),
+        : (formatClockTime(item.finishedAt ?? item.startedAt) + " · " + durationLabel + statusSuffix),
     });
+
+    if (isRunning) {
+      const stopBtn = top.createEl("button", {
+        cls: "ki-z-dash-stop-btn",
+        text: "⏹ Stopp",
+        attr: { type: "button", title: "Diesen Prozess sofort abbrechen" },
+      });
+      stopBtn.addEventListener("click", () => {
+        this.host.activity.cancel(item.id, "Im Live-Dashboard gestoppt");
+        new Notice("Prozess abgebrochen: " + item.title);
+      });
+    }
 
     row.createDiv({ cls: "ki-z-dash-row-title", text: item.title });
     if (item.errorMessage) {

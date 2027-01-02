@@ -300,9 +300,137 @@ function extractChatText(data: any): string {
   return "";
 }
 
+
+export interface ChatStreamOptions {
+  signal?: AbortSignal;
+  onToken?: (delta: string, accumulated: string) => void;
+  fetchFn?: typeof fetch;
+}
+
+export class ChatAbortedError extends Error {
+  constructor(message = "Anfrage abgebrochen.") {
+    super(message);
+    this.name = "AbortError";
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof ChatAbortedError) return true;
+  if (typeof err === "object" && "name" in err && String((err as any).name) === "AbortError") return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /abort|abgebrochen/i.test(msg);
+}
+
+export function parseSseDataLine(line: string): { done: boolean; delta: string; model?: string } | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("data:")) return null;
+  const payload = trimmed.slice(5).trim();
+  if (!payload) return null;
+  if (payload === "[DONE]") return { done: true, delta: "" };
+  try {
+    const parsed = JSON.parse(payload);
+    const choice = parsed?.choices?.[0];
+    const rawDelta = choice?.delta?.content ?? choice?.text ?? choice?.message?.content ?? "";
+    const delta = typeof rawDelta === "string"
+      ? rawDelta
+      : Array.isArray(rawDelta)
+        ? rawDelta.map((p: any) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("")
+        : "";
+    const model = typeof parsed?.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined;
+    return { done: false, delta, model };
+  } catch {
+    return null;
+  }
+}
+
+export async function streamOpenAiChat(input: {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  signal?: AbortSignal;
+  onToken?: (delta: string, accumulated: string) => void;
+  fetchFn?: typeof fetch;
+}): Promise<{ result: string; model?: string; emittedTokens: boolean }> {
+  const f = input.fetchFn ?? (typeof fetch === "function" ? fetch : undefined);
+  if (!f) throw new Error("fetch nicht verfügbar");
+  if (input.signal?.aborted) throw new ChatAbortedError();
+
+  const res = await f(input.url, {
+    method: "POST",
+    headers: input.headers,
+    body: JSON.stringify({ ...input.body, stream: true }),
+    signal: input.signal,
+  });
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const txt = await res.text();
+      const data = JSON.parse(txt);
+      const err = data?.error;
+      detail = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : txt.slice(0, 180);
+    } catch { /* ignore */ }
+    throw new ProviderError("HTTP " + res.status + (detail ? " – " + detail : ""), res.status);
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    throw new Error("Stream-Body nicht verfügbar");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let full = "";
+  let detectedModel: string | undefined;
+  let emittedTokens = false;
+
+  try {
+    while (true) {
+      if (input.signal?.aborted) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw new ChatAbortedError();
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const parsed = parseSseDataLine(line);
+        if (!parsed) continue;
+        if (parsed.model) detectedModel = parsed.model;
+        if (parsed.done) break;
+        if (parsed.delta) {
+          full += parsed.delta;
+          emittedTokens = true;
+          input.onToken?.(parsed.delta, full);
+        }
+      }
+    }
+    if (buffer.trim()) {
+      const parsed = parseSseDataLine(buffer);
+      if (parsed && !parsed.done && parsed.delta) {
+        full += parsed.delta;
+        emittedTokens = true;
+        input.onToken?.(parsed.delta, full);
+      }
+    }
+  } catch (e) {
+    if (input.signal?.aborted || isAbortError(e)) {
+      throw new ChatAbortedError();
+    }
+    throw e;
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+
+  return { result: full.trim(), model: detectedModel, emittedTokens };
+}
+
 /**
  * Multi-Turn Aufruf gegen die lokale S25-NPU (MobiInfer /v1/chat/completions)
- * mit enable_thinking: false für schnelle, direkte Antworten auf dem Hexagon-DSP.
+ * mit enable_thinking: false und optionalem Live-Streaming (stream: true) + Fallback auf requestUrl.
  */
 export async function callLocalNpuMessages(
   messages: { role: string; content: string }[],
@@ -310,7 +438,9 @@ export async function callLocalNpuMessages(
   post: HttpPost,
   get: HttpGet,
   modelOverride?: string,
+  streamOpts?: ChatStreamOptions,
 ): Promise<{ result: string; model: string; url: string }> {
+  if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
   const base = normalizeLocalNpuUrl(cfg.url || DEFAULT_LOCAL_NPU_URL);
   let model = (modelOverride || "").trim() || (cfg.model || "").trim();
   if (!model) {
@@ -323,26 +453,60 @@ export async function callLocalNpuMessages(
     }
     model = models[0];
   }
+  if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
 
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if ((cfg.apiKey || "").trim()) headers.Authorization = "Bearer " + cfg.apiKey.trim();
+
+  const payload = {
+    model,
+    messages,
+    stream: false,
+    enable_thinking: false,
+    chat_template_kwargs: { enable_thinking: false },
+  };
+
+  // Live-Streaming versuchen, falls onToken übergeben wurde; bei CORS/Fetch-Fehler sauber auf post() zurückfallen
+  if (streamOpts?.onToken) {
+    let anyToken = false;
+    try {
+      const streamed = await streamOpenAiChat({
+        url: base + "/chat/completions",
+        headers,
+        body: payload,
+        signal: streamOpts.signal,
+        fetchFn: streamOpts.fetchFn,
+        onToken: (delta, full) => {
+          anyToken = true;
+          streamOpts.onToken?.(delta, full);
+        },
+      });
+      if (streamed.result) {
+        return {
+          result: streamed.result,
+          model: streamed.model || model,
+          url: base,
+        };
+      }
+    } catch (e) {
+      if (streamOpts.signal?.aborted || isAbortError(e)) throw new ChatAbortedError();
+      if (anyToken) throw e;
+      // Fallback auf nicht-streamendes requestUrl/post unten
+    }
+  }
 
   let res: HttpResult;
   try {
     res = await post(
       base + "/chat/completions",
       headers,
-      JSON.stringify({
-        model,
-        messages,
-        stream: false,
-        enable_thinking: false,
-        chat_template_kwargs: { enable_thinking: false },
-      }),
+      JSON.stringify(payload),
     );
   } catch (e) {
+    if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
     throw new ProviderError(formatNpuOfflineHint(base, e), 0, true);
   }
+  if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
   if (res.status < 200 || res.status >= 300) {
     let detail = "";
     try {
@@ -369,7 +533,8 @@ export async function callLocalNpuMessages(
 }
 
 /**
- * Multi-Turn Direkt-Aufruf gegen konfigurierte OpenAI-kompatible Gratis-APIs (Groq, OpenRouter, Gemini, free-auto).
+ * Multi-Turn Direkt-Aufruf gegen konfigurierte OpenAI-kompatible Gratis-APIs (Groq, OpenRouter, Gemini, free-auto)
+ * mit optionalem Live-Streaming (stream: true) und sauberem Fallback auf requestUrl.
  */
 export async function callDirectMessages(
   providerId: string,
@@ -377,7 +542,9 @@ export async function callDirectMessages(
   cfg: DirectConfig,
   post: HttpPost,
   modelOverride?: string,
+  streamOpts?: ChatStreamOptions,
 ): Promise<{ result: string; provider: string; model: string }> {
+  if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
   const candidates = providerId === "free-auto"
     ? configuredFreeProviders(cfg)
     : isFreeProviderId(providerId) && isProviderConfigured(freeProvider(providerId), cfg)
@@ -390,14 +557,48 @@ export async function callDirectMessages(
 
   let lastErr: unknown = null;
   for (const p of candidates) {
+    if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
     const url = freeChatUrl(p, cfg);
     const model = freeModel(p, cfg, providerId === p.id ? modelOverride : undefined);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Authorization: "Bearer " + (cfg.apiKeys[p.id] || "").trim(),
     };
+
+    if (streamOpts?.onToken) {
+      let anyToken = false;
+      try {
+        const streamed = await streamOpenAiChat({
+          url,
+          headers,
+          body: { model, messages },
+          signal: streamOpts.signal,
+          fetchFn: streamOpts.fetchFn,
+          onToken: (delta, full) => {
+            anyToken = true;
+            streamOpts.onToken?.(delta, full);
+          },
+        });
+        if (streamed.result) {
+          return {
+            result: streamed.result,
+            provider: p.id,
+            model: streamed.model || model,
+          };
+        }
+      } catch (e) {
+        if (streamOpts.signal?.aborted || isAbortError(e)) throw new ChatAbortedError();
+        if (anyToken) {
+          lastErr = e;
+          continue;
+        }
+        // CORS/Fetch-Fehler -> Fallback auf post()
+      }
+    }
+
     try {
       const res = await post(url, headers, JSON.stringify({ model, messages, stream: false }));
+      if (streamOpts?.signal?.aborted) throw new ChatAbortedError();
       if (res.status < 200 || res.status >= 300) {
         let detail = "";
         try {
@@ -417,6 +618,7 @@ export async function callDirectMessages(
         model: typeof out?.model === "string" && out.model.trim() ? out.model.trim() : model,
       };
     } catch (e) {
+      if (streamOpts?.signal?.aborted || isAbortError(e)) throw new ChatAbortedError();
       lastErr = e;
     }
   }

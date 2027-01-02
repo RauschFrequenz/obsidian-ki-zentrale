@@ -104,5 +104,26 @@ check("gewählter Anbieter wenn lokal nicht bevorzugt und nicht privat",
   selectResojotPolishRoute({ preferLocal: false, notePrivate: false, npuEnabled: false, executionMode: "direct", isMobile: true }) === "selected");
 check("Aktionen sichtbar außer explizit aus", resojotActionsVisible(true) && !resojotActionsVisible(false));
 
+
+// v1.10.0: Geschärfter Resojot-Transkript-Filter (keine Fehlalarme bei Doku-Notizen)
+check("Hilfe-Notiz mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("00_KI-Zentrale/Hilfe-Befehle-und-Skills.md", "# Hilfe\nNutze Resojot für Diktate.") === null);
+check("Tagesnotiz mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("Tagesnotizen/2027-01-02.md", "# 2027-01-02\nResojot Status geprüft.") === null);
+check("Repo-Notiz mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("Repos/Repo-obsidian-ki-zentrale.md", "# Repo\nEnthält Resojot-Skill.") === null);
+check("Projekt-Notiz mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("Projekte/Projekt-Skills-und-KI-Tools.md", "Resojot v0.9.38 installiert.") === null);
+check("Vorlagen-Skill mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("Vorlagen/NPU-Skills/Hilfe-Welcher-Skill-und-Befehl.md", "Resojot Beispiel") === null);
+check("Chats-Notiz mit Wort Resojot ist KEIN Transkript",
+  classifyTranscriptNote("Chats/Thema-Skills-und-KI-Tools.md", "Wir haben über Resojot gesprochen.") === null);
+check("Transkript mit explizitem Frontmatter wird auch in anderem Ordner erkannt",
+  !!classifyTranscriptNote("Inbox/Meeting.md", "---\nsource: resojot\ntyp: transkript\n---\nHallo"));
+check("Audio-Einbettung wird immer erkannt",
+  !!classifyTranscriptNote("Projekte/Projektstand.md", "Hier die Aufnahme:\n![[memo-01.m4a]]"));
+check("Drive-Import Transkript-Dateiname wird erkannt",
+  !!classifyTranscriptNote("04_Drive-Import/RauschFrequenz-Transkript-Original.md", "Inhalt"));
+
 console.log("\n" + passed + " passed, " + failures + " failed");
 if (failures) process.exit(1);

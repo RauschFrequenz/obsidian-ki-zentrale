@@ -50,11 +50,12 @@ import { SYSTEM_PROMPT, ProviderError, freeChatUrl, isProviderConfigured } from 
 import { ActivitySource, ActivityTracker } from "./activity-tracker";
 import {
   AttachedNoteContext, ChatMessage, ChatTargetId, RouterHealthSnapshot,
-  buildChatMessages, buildRouterPromptFromHistory, callDirectMessages, callLocalNpuMessages,
+  buildChatMessages, buildRouterPromptFromHistory, callDirectMessages, callLocalNpuMessages, isAbortError,
   formatChatTranscriptMarkdown, parseRouterHealth, planMultiAiRoute,
 } from "./multi-ai-chat";
 import { MultiAiChatView, VIEW_TYPE_MULTI_AI_CHAT } from "./multi-ai-chat-view";
 import { LiveDashboardView, VIEW_TYPE_LIVE_DASHBOARD } from "./live-dashboard-view";
+import { PluginSwitcherModal } from "./plugin-switcher";
 
 export const VIEW_TYPE_KI_ZENTRALE = "ki-zentrale-sidebar";
 export { VIEW_TYPE_MULTI_AI_CHAT, VIEW_TYPE_LIVE_DASHBOARD };
@@ -280,6 +281,11 @@ export default class KIZentralePlugin extends Plugin {
       id: "open-live-dashboard",
       name: "📊 Live-Dashboard (NPU & Chat) öffnen",
       callback: () => { void this.activateLiveDashboardView(true); },
+    });
+    this.addCommand({
+      id: "open-plugin-switcher",
+      name: "🧩 On-Demand Plugin-Schaltzentrale öffnen",
+      callback: () => { this.openPluginSwitcherModal(); },
     });
 
     this.addCommand({
@@ -744,6 +750,10 @@ export default class KIZentralePlugin extends Plugin {
     if (reveal) workspace.revealLeaf(leaf);
   }
 
+  openPluginSwitcherModal(): void {
+    new PluginSwitcherModal(this.app).open();
+  }
+
   getDirectConfiguredIds(): string[] {
     return configuredFreeProviders(this.directConfig()).map(p => p.id);
   }
@@ -858,6 +868,10 @@ export default class KIZentralePlugin extends Plugin {
     targetId: ChatTargetId;
     prompt: string;
     attachActiveNote: boolean;
+    signal?: AbortSignal;
+    onToken?: (delta: string, accumulated: string) => void;
+    onActivityId?: (id: string) => void;
+    titleOverride?: string;
   }): Promise<ChatMessage> {
     const started = Date.now();
     const activeNote = input.attachActiveNote ? await this.getActiveChatNote() : null;
@@ -898,17 +912,34 @@ export default class KIZentralePlugin extends Plugin {
       ? this.chatMessages.slice(0, -1)
       : this.chatMessages.slice();
 
+    // Interner AbortController, verknüpft mit dem äußeren Signal und dem Live-Dashboard-Stopp-Button
+    const ctrl = new AbortController();
+    const onExternalAbort = () => ctrl.abort();
+    if (input.signal) {
+      if (input.signal.aborted) ctrl.abort();
+      else input.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
     const actId = this.activity.start({
       source: "multi-ai-chat",
       agent: plan.route === "local-npu" ? "local-npu" : (plan.routerAgent || plan.directProvider || input.targetId),
       via: plan.route,
-      title: input.prompt,
+      title: input.titleOverride || input.prompt,
+      onCancel: () => ctrl.abort(),
     });
+    input.onActivityId?.(actId);
 
     try {
       if (plan.route === "local-npu") {
         const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
-        const got = await callLocalNpuMessages(msgs, this.localNpuConfig(), this.httpPost, this.httpGet);
+        const got = await callLocalNpuMessages(
+          msgs,
+          this.localNpuConfig(),
+          this.httpPost,
+          this.httpGet,
+          undefined,
+          { signal: ctrl.signal, onToken: input.onToken },
+        );
         this.activity.finish(actId, { agent: "local-npu", model: got.model, via: "local-npu" });
         return {
           id: "a-" + Date.now().toString(36),
@@ -926,7 +957,14 @@ export default class KIZentralePlugin extends Plugin {
 
       if (plan.route === "direct") {
         const msgs = buildChatMessages(priorHistory, input.prompt, activeNote);
-        const got = await callDirectMessages(plan.directProvider || "free-auto", msgs, this.directConfig(), this.httpPost);
+        const got = await callDirectMessages(
+          plan.directProvider || "free-auto",
+          msgs,
+          this.directConfig(),
+          this.httpPost,
+          undefined,
+          { signal: ctrl.signal, onToken: input.onToken },
+        );
         this.activity.finish(actId, { agent: got.provider, model: got.model, via: "direct" });
         return {
           id: "a-" + Date.now().toString(36),
@@ -943,6 +981,7 @@ export default class KIZentralePlugin extends Plugin {
       }
 
       // Router-Pfad (:4310)
+      if (ctrl.signal.aborted) throw new Error("Anfrage abgebrochen.");
       const routerAgent = plan.routerAgent || "free-auto";
       const routerPrompt = buildRouterPromptFromHistory(priorHistory, input.prompt);
       const req: RunRequest = {
@@ -955,6 +994,7 @@ export default class KIZentralePlugin extends Plugin {
         sourcePath: activeNote?.path ?? "",
       };
       const got = await sendToRouter(this.settings.routerUrl, this.settings.routerToken, req);
+      if (ctrl.signal.aborted) throw new Error("Anfrage abgebrochen.");
       this.activity.finish(actId, { agent: got.provider || got.agent, model: got.model, via: "router" });
       return {
         id: "a-" + Date.now().toString(36),
@@ -969,8 +1009,16 @@ export default class KIZentralePlugin extends Plugin {
         isPrivate: got.isPrivate,
       };
     } catch (e) {
-      this.activity.fail(actId, message(e));
+      if (ctrl.signal.aborted || isAbortError(e)) {
+        this.activity.cancel(actId, "Abgebrochen");
+      } else {
+        this.activity.fail(actId, message(e));
+      }
       throw e;
+    } finally {
+      if (input.signal) {
+        input.signal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
 
@@ -2125,6 +2173,14 @@ class KIZentraleSidebarView extends ItemView {
     });
     openDashBtn.addEventListener("click", () => {
       void this.plugin.activateLiveDashboardView(true);
+    });
+    const openPluginsBtn = quickBar.createEl("button", {
+      cls: "ki-z-quick-btn",
+      text: "🧩 Plugins",
+      attr: { type: "button", title: "On-Demand Plugin-Schaltzentrale öffnen" },
+    });
+    openPluginsBtn.addEventListener("click", () => {
+      this.plugin.openPluginSwitcherModal();
     });
 
     // S25 NPU (MobiInfer) Switch Card

@@ -1,7 +1,7 @@
 {
   "id": "ki-zentrale",
   "name": "KI-Zentrale",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "minAppVersion": "1.5.0",
   "description": "Unified Multi-AI Chat, Live NPU & Chat Dashboard, local S25 NPU (MobiInfer), PC router, free AI APIs, safe Vault Tools, custom NPU skills, and Resojot actions.",
   "author": "RauschFrequenz",

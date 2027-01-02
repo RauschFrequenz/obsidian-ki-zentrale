@@ -138,21 +138,51 @@ export function describeResojotStatus(input: {
   };
 }
 
-const AUDIO_EXT = /\.(m4a|mp4|aac|webm|mp3|wav|ogg|opus|flac|wma|amr|3gp)\b/i;
-const TRANSCRIPT_NAME = /(resojot|transkript|transcript|aufnahme|recording|sprachnotiz|voice[-_ ]?note)/i;
-const TRANSCRIPT_BODY = /(resojot|\[!\s*(润色|voice notes)|发言人\s*\d+|\*\*sprecher\s*\d+\*\*|!\[\[[^\]]+\.(m4a|mp3|wav|ogg|opus|webm|m4a))/i;
+const AUDIO_EMBED = /!\[\[[^\]\n]+\.(?:m4a|mp3|wav|ogg|opus|webm|flac|aac|mp4|wma|amr|3gp)(?:\|[^\]\n]*)?\]\]|!\[[^\]]*\]\([^)\n]+\.(?:m4a|mp3|wav|ogg|opus|webm|flac|aac|mp4|wma|amr|3gp)\)/i;
+const DOC_EXCLUDED_PATH = /^(?:00_KI-Zentrale|Vorlagen|Tagesnotizen|Repos|Projekte|Chats)\//i;
+const DOC_EXCLUDED_BASENAME = /^(?:Hilfe-|Repo-|Thema-|Projekt-|Vault-Aufraeum-Protokoll|Workflow-Upgrades|Plugin-Schaltzentrale|S25-KI-Inventar|GitHub-Repos-Uebersicht|Graph-Uebersicht)/i;
+const TRANSCRIPT_FOLDER = /(?:^|\/)(?:aufnahmen|recordings|transkripte|transcripts|sprachnotizen|voice[-_ ]?notes|resojot)\//i;
+const TRANSCRIPT_FILENAME = /(?:transkript|transcript|aufnahme|recording|sprachnotiz|voice[-_ ]?note)/i;
+const RESOJOT_CALLOUT_OR_SPEAKER = /(?:\[!\s*(?:润色|voice notes|resojot)\b|发言人\s*\d+|^\*\*sprecher\s*\d+\*\*\s*:)/im;
 
 export interface TranscriptCandidate {
   path: string;
   reason: string;
 }
 
+function hasResojotOrTranscriptFrontmatter(content: string): boolean {
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (!fmMatch) return false;
+  const fm = fmMatch[1];
+  if (/^resojot_[a-z0-9_-]*\s*:/im.test(fm)) return true;
+  if (/^(?:source|plugin)\s*:\s*["']?resojot\b/im.test(fm)) return true;
+  if (/^(?:type|typ)\s*:\s*["']?(?:resojot[-_ ]?)?(?:transkript|transcript|sprachnotiz|voice[-_ ]?note|recording|aufnahme)\b/im.test(fm)) {
+    return true;
+  }
+  if (/(?:resojot[-_ ]?transkript|resojot[-_ ]?transcript|\btranskript\b|\bsprachnotiz\b)/i.test(fm) && /^tags\s*:/im.test(fm)) {
+    return true;
+  }
+  return false;
+}
+
 export function classifyTranscriptNote(path: string, content: string): TranscriptCandidate | null {
+  const normPath = String(path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const basename = normPath.split("/").pop() || normPath;
+  const isExcludedDoc = DOC_EXCLUDED_PATH.test(normPath) || DOC_EXCLUDED_BASENAME.test(basename);
+
   const reasons: string[] = [];
-  if (TRANSCRIPT_NAME.test(path)) reasons.push("Dateiname");
-  if (AUDIO_EXT.test(content) && /!\[\[|\]\(/.test(content)) reasons.push("Audio-Einbettung");
-  if (TRANSCRIPT_BODY.test(content)) reasons.push("Resojot-Merkmal");
-  if (/^---[\s\S]*?\n(?:source|type|plugin):\s*.*resojot/im.test(content)) reasons.push("Frontmatter");
+  if (AUDIO_EMBED.test(content)) reasons.push("Audio-Einbettung");
+  if (hasResojotOrTranscriptFrontmatter(content)) reasons.push("Frontmatter");
+
+  if (!isExcludedDoc) {
+    if (TRANSCRIPT_FOLDER.test(normPath) || TRANSCRIPT_FILENAME.test(basename)) {
+      reasons.push("Dateiname");
+    }
+    if (RESOJOT_CALLOUT_OR_SPEAKER.test(content)) {
+      reasons.push("Transkript-Struktur");
+    }
+  }
+
   if (!reasons.length) return null;
   return { path, reason: reasons.join(", ") };
 }

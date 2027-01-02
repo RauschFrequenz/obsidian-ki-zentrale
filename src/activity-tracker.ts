@@ -1,5 +1,5 @@
 export type ActivitySource = "local-npu" | "multi-ai-chat" | "skill" | "router";
-export type ActivityStatus = "running" | "done" | "error";
+export type ActivityStatus = "running" | "done" | "error" | "canceled";
 export type ActivityVia = "router" | "direct" | "local-npu";
 
 export interface ActivityEntry {
@@ -14,6 +14,7 @@ export interface ActivityEntry {
   finishedAt?: number;
   durationMs?: number;
   errorMessage?: string;
+  cancelable?: boolean;
 }
 
 export interface ActivityStartInput {
@@ -23,6 +24,7 @@ export interface ActivityStartInput {
   model?: string;
   via?: ActivityVia;
   startedAt?: number;
+  onCancel?: () => void;
 }
 
 export interface ActivityStats {
@@ -33,6 +35,7 @@ export interface ActivityStats {
   completedNpu: number;
   completedChat: number;
   errorTotal: number;
+  canceledTotal: number;
 }
 
 export const MAX_ACTIVITY_HISTORY = 60;
@@ -74,6 +77,7 @@ export function formatClockTime(ts: number): string {
 
 export class ActivityTracker {
   private active = new Map<string, ActivityEntry>();
+  private cancelers = new Map<string, () => void>();
   private completed: ActivityEntry[] = [];
   private listeners = new Set<() => void>();
   private seq = 0;
@@ -93,10 +97,56 @@ export class ActivityTracker {
       title: summarizeTaskTitle(input.title),
       status: "running",
       startedAt: now,
+      cancelable: typeof input.onCancel === "function",
     };
     this.active.set(id, entry);
+    if (typeof input.onCancel === "function") {
+      this.cancelers.set(id, input.onCancel);
+    }
     this.emit();
     return id;
+  }
+
+  setCanceler(id: string, onCancel: () => void): void {
+    const entry = this.active.get(id);
+    if (!entry) return;
+    this.cancelers.set(id, onCancel);
+    if (!entry.cancelable) {
+      entry.cancelable = true;
+      this.emit();
+    }
+  }
+
+  cancel(id: string, reason?: string, finishedAt?: number): ActivityEntry | null {
+    const entry = this.active.get(id);
+    if (!entry) return null;
+    this.active.delete(id);
+    const cancelFn = this.cancelers.get(id);
+    this.cancelers.delete(id);
+    if (cancelFn) {
+      try { cancelFn(); } catch { /* Abbruch-Handler isolieren */ }
+    }
+    const end = typeof finishedAt === "number" ? finishedAt : Date.now();
+    const canceled: ActivityEntry = {
+      ...entry,
+      status: "canceled",
+      cancelable: false,
+      finishedAt: end,
+      durationMs: Math.max(0, end - entry.startedAt),
+      errorMessage: reason ? summarizeTaskTitle(reason, 180) : undefined,
+    };
+    this.pushCompleted(canceled);
+    this.emit();
+    return canceled;
+  }
+
+  cancelAll(reason?: string): number {
+    const ids = Array.from(this.active.keys());
+    let count = 0;
+    for (const id of ids) {
+      if (this.cancel(id, reason)) count += 1;
+    }
+    return count;
   }
 
   finish(
@@ -106,6 +156,7 @@ export class ActivityTracker {
     const entry = this.active.get(id);
     if (!entry) return null;
     this.active.delete(id);
+    this.cancelers.delete(id);
     const finishedAt = typeof details?.finishedAt === "number" ? details.finishedAt : Date.now();
     const done: ActivityEntry = {
       ...entry,
@@ -113,6 +164,7 @@ export class ActivityTracker {
       model: details?.model?.trim() || entry.model,
       via: details?.via ?? entry.via,
       status: "done",
+      cancelable: false,
       finishedAt,
       durationMs: Math.max(0, finishedAt - entry.startedAt),
     };
@@ -125,10 +177,12 @@ export class ActivityTracker {
     const entry = this.active.get(id);
     if (!entry) return null;
     this.active.delete(id);
+    this.cancelers.delete(id);
     const end = typeof finishedAt === "number" ? finishedAt : Date.now();
     const failed: ActivityEntry = {
       ...entry,
       status: "error",
+      cancelable: false,
       finishedAt: end,
       durationMs: Math.max(0, end - entry.startedAt),
       errorMessage: summarizeTaskTitle(errorMessage || "Unbekannter Fehler", 180),
@@ -156,8 +210,10 @@ export class ActivityTracker {
     let completedNpu = 0;
     let completedChat = 0;
     let errorTotal = 0;
+    let canceledTotal = 0;
     for (const e of this.completed) {
       if (e.status === "error") errorTotal += 1;
+      if (e.status === "canceled") canceledTotal += 1;
       if (e.source === "local-npu" || e.via === "local-npu" || e.agent === "local-npu") completedNpu += 1;
       if (e.source === "multi-ai-chat") completedChat += 1;
     }
@@ -169,6 +225,7 @@ export class ActivityTracker {
       completedNpu,
       completedChat,
       errorTotal,
+      canceledTotal,
     };
   }
 
